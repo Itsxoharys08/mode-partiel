@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ModePartiel.Core/ModePartiel.Core.csproj" />
+    <Project Path="src/ModePartiel.App/ModePartiel.App.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ModePartiel.Tests/ModePartiel.Tests.csproj" />
+  </Folder>
+</Solution>

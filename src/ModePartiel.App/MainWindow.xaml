@@ -1,0 +1,382 @@
+<Window x:Class="ModePartiel.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Mode Partiel" Width="900" Height="800" MinWidth="600" MinHeight="440"
+        WindowStartupLocation="CenterScreen" Background="{StaticResource BgBrush}"
+        FontFamily="Segoe UI" FontSize="17" Foreground="{StaticResource TextBrush}"
+        UseLayoutRounding="True" SnapsToDevicePixels="True">
+
+  <Window.Resources>
+    <!-- Une ligne de la liste de contrôle -->
+    <DataTemplate x:Key="CheckTemplate">
+      <Border x:Name="Row" CornerRadius="16" Padding="16,12" Margin="0,0,0,8" Background="{StaticResource LavenderSoftBrush}">
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+          <Ellipse x:Name="Dot" Width="16" Height="16" Margin="0,5,14,0" VerticalAlignment="Top" Fill="{StaticResource GreyStrongBrush}" />
+          <StackPanel Grid.Column="1">
+            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding Detail}" Style="{StaticResource Small}" Margin="0,2,0,0" />
+            <ItemsControl ItemsSource="{Binding Actions}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Button Content="{Binding Label}" Tag="{Binding Key}" Style="{StaticResource SmallButton}"
+                          Margin="0,8,8,0" Click="CheckAction_Click" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+          <Border x:Name="Pill" Grid.Column="2" CornerRadius="10" Padding="10,4" Margin="12,0,0,0"
+                  VerticalAlignment="Top" Background="White">
+            <TextBlock x:Name="PillText" Text="{Binding StatusText}" FontSize="14" FontWeight="SemiBold"
+                       Foreground="{StaticResource GreyStrongBrush}" />
+          </Border>
+        </Grid>
+      </Border>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding Status}" Value="Ok">
+          <Setter TargetName="Row" Property="Background" Value="{StaticResource MintSoftBrush}" />
+          <Setter TargetName="Dot" Property="Fill" Value="{StaticResource MintStrongBrush}" />
+          <Setter TargetName="PillText" Property="Foreground" Value="{StaticResource MintStrongBrush}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Status}" Value="Warning">
+          <Setter TargetName="Row" Property="Background" Value="{StaticResource PeachSoftBrush}" />
+          <Setter TargetName="Dot" Property="Fill" Value="{StaticResource PeachStrongBrush}" />
+          <Setter TargetName="PillText" Property="Foreground" Value="{StaticResource PeachStrongBrush}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Status}" Value="Problem">
+          <Setter TargetName="Row" Property="Background" Value="{StaticResource RoseSoftBrush}" />
+          <Setter TargetName="Dot" Property="Fill" Value="{StaticResource RoseStrongBrush}" />
+          <Setter TargetName="PillText" Property="Foreground" Value="{StaticResource RoseStrongBrush}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Status}" Value="Confirmed">
+          <Setter TargetName="Row" Property="Background" Value="{StaticResource SkySoftBrush}" />
+          <Setter TargetName="Dot" Property="Fill" Value="{StaticResource SkyStrongBrush}" />
+          <Setter TargetName="PillText" Property="Foreground" Value="{StaticResource SkyStrongBrush}" />
+        </DataTrigger>
+      </DataTemplate.Triggers>
+    </DataTemplate>
+
+    <!-- Une appli dans les réglages -->
+    <DataTemplate x:Key="ChipTemplate">
+      <Border CornerRadius="14" Background="{StaticResource LavenderSoftBrush}" Padding="12,4,4,4" Margin="0,0,8,8">
+        <StackPanel Orientation="Horizontal">
+          <TextBlock Text="{Binding Label}" VerticalAlignment="Center" FontSize="15" />
+          <Button Content="✕" Tag="{Binding}" ToolTip="Retirer" Style="{StaticResource SmallButton}" MinHeight="30"
+                  Padding="10,2" Margin="8,0,0,0" Click="RemoveChip_Click" />
+        </StackPanel>
+      </Border>
+    </DataTemplate>
+  </Window.Resources>
+
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+    </Grid.RowDefinitions>
+
+    <!-- En-tête -->
+    <Grid Margin="28,18,28,12">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="Auto" />
+      </Grid.ColumnDefinitions>
+      <Image x:Name="Logo" Width="46" Height="46" Margin="0,0,14,0" VerticalAlignment="Center" />
+      <StackPanel Grid.Column="1" VerticalAlignment="Center">
+        <TextBlock Text="Mode Partiel" Style="{StaticResource H1}" FontSize="26" />
+        <WrapPanel Margin="0,6,0,0">
+          <Border x:Name="Pill1" CornerRadius="12" Padding="12,3" Margin="0,0,6,4"><TextBlock Text="1 · Préparation" FontSize="14" FontWeight="SemiBold" /></Border>
+          <Border x:Name="Pill2" CornerRadius="12" Padding="12,3" Margin="0,0,6,4"><TextBlock Text="2 · Partiel en cours" FontSize="14" FontWeight="SemiBold" /></Border>
+          <Border x:Name="Pill3" CornerRadius="12" Padding="12,3" Margin="0,0,6,4"><TextBlock Text="3 · Terminé" FontSize="14" FontWeight="SemiBold" /></Border>
+        </WrapPanel>
+      </StackPanel>
+      <Border x:Name="SimBadge" Grid.Column="2" Background="{StaticResource PeachBrush}" CornerRadius="12" Padding="12,6"
+              VerticalAlignment="Center" Visibility="Collapsed" ToolTip="Rien n'est fermé ni modifié">
+        <TextBlock Text="SIMULATION" FontWeight="Bold" FontSize="14" Foreground="{StaticResource PeachStrongBrush}" />
+      </Border>
+    </Grid>
+
+    <Grid Grid.Row="1">
+
+      <!-- ===== ÉCRAN 1 : PRÉPARATION ===== -->
+      <ScrollViewer x:Name="ScreenPrep" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="28,0,28,24">
+        <StackPanel MaxWidth="820">
+
+          <Border x:Name="ResumeBanner" Style="{StaticResource Card}" Background="{StaticResource SkySoftBrush}" Visibility="Collapsed">
+            <StackPanel>
+              <TextBlock x:Name="ResumeText" Style="{StaticResource Body}" />
+              <Button x:Name="UndoPrepButton" Content="Remettre mon PC comme avant" Style="{StaticResource SoftButton}"
+                      HorizontalAlignment="Left" Margin="0,12,0,0" Click="UndoPrep_Click" />
+            </StackPanel>
+          </Border>
+
+          <Border Style="{StaticResource Card}">
+            <StackPanel>
+              <TextBlock Text="Ton partiel" Style="{StaticResource H2}" />
+              <TextBlock Text="Matière" Style="{StaticResource Label}" />
+              <TextBox x:Name="SubjectBox" Style="{StaticResource Field}" MaxLength="80" />
+
+              <TextBlock Text="Durée normale de l'épreuve" Style="{StaticResource Label}" Margin="0,16,0,6" />
+              <WrapPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,0,28,8">
+                  <Button Content="−" Style="{StaticResource StepperButton}" Click="HoursMinus_Click" ToolTip="Une heure de moins" />
+                  <TextBlock x:Name="HoursText" Text="2 h" FontSize="24" FontWeight="SemiBold" MinWidth="76"
+                             TextAlignment="Center" VerticalAlignment="Center" />
+                  <Button Content="+" Style="{StaticResource StepperButton}" Click="HoursPlus_Click" ToolTip="Une heure de plus" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                  <Button Content="−" Style="{StaticResource StepperButton}" Click="MinutesMinus_Click" ToolTip="5 minutes de moins" />
+                  <TextBlock x:Name="MinutesText" Text="00 min" FontSize="24" FontWeight="SemiBold" MinWidth="104"
+                             TextAlignment="Center" VerticalAlignment="Center" />
+                  <Button Content="+" Style="{StaticResource StepperButton}" Click="MinutesPlus_Click" ToolTip="5 minutes de plus" />
+                </StackPanel>
+              </WrapPanel>
+
+              <CheckBox x:Name="TiersBox" Style="{StaticResource BigCheck}" Margin="0,10,0,0" Click="Tiers_Click">
+                <TextBlock Text="J'ai un tiers-temps (un tiers du temps en plus)" TextWrapping="Wrap" />
+              </CheckBox>
+
+              <Border Background="{StaticResource MintSoftBrush}" CornerRadius="16" Padding="18,14" Margin="0,16,0,0">
+                <StackPanel>
+                  <TextBlock x:Name="TotalText" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" />
+                  <TextBlock x:Name="EndPreviewText" Style="{StaticResource Body}" Margin="0,4,0,0" />
+                </StackPanel>
+              </Border>
+
+              <CheckBox x:Name="SimulationBox" Style="{StaticResource BigCheck}" Margin="0,16,0,0" Click="Simulation_Click">
+                <TextBlock TextWrapping="Wrap" Text="Mode simulation : tout montrer sans rien fermer ni modifier (pour s'entraîner)" />
+              </CheckBox>
+            </StackPanel>
+          </Border>
+
+          <Border Style="{StaticResource Card}">
+            <StackPanel>
+              <TextBlock Text="Préparer mon PC" Style="{StaticResource H2}" />
+              <TextBlock Style="{StaticResource Body}"
+                         Text="Ferme ce qui peut te déranger, coupe le son, empêche la mise en veille et ouvre Outlook et ONLYOFFICE. Enregistre ton travail avant : rien n'est fermé de force s'il reste un travail non enregistré." />
+              <WrapPanel Margin="0,14,0,0">
+                <Button x:Name="PrepareButton" Content="Préparer mon PC" Style="{StaticResource PrimaryButton}" Margin="0,0,12,8" Click="Prepare_Click" />
+                <Button Content="Réglages de la liste" Style="{StaticResource SoftButton}" Margin="0,0,0,8" Click="OpenSettings_Click" />
+              </WrapPanel>
+              <ItemsControl x:Name="PrepLogList" Margin="0,8,0,0">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding}" Style="{StaticResource Body}" Margin="0,2" />
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </Border>
+
+          <Border Style="{StaticResource Card}">
+            <StackPanel>
+              <Grid Margin="0,0,0,10">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="Liste de contrôle" Style="{StaticResource H2}" Margin="0" VerticalAlignment="Center" />
+                <Button x:Name="RecheckButton" Grid.Column="1" Content="Revérifier" Style="{StaticResource SkyButton}"
+                        MinHeight="44" Padding="18,6" Click="Recheck_Click" />
+              </Grid>
+              <TextBlock Style="{StaticResource Small}" Margin="0,0,0,12"
+                         Text="Vert : vérifié par l'appli. Bleu : confirmé par toi. Gris : à vérifier toi-même. Rose : à régler." />
+              <ItemsControl x:Name="ChecksList" ItemTemplate="{StaticResource CheckTemplate}" />
+            </StackPanel>
+          </Border>
+
+          <Border Style="{StaticResource Card}" Background="{StaticResource MintSoftBrush}">
+            <StackPanel>
+              <Button x:Name="StartButton" Content="Démarrer le partiel" Style="{StaticResource MintButton}" FontSize="22" MinHeight="64"
+                      HorizontalAlignment="Stretch" Click="Start_Click" />
+              <TextBlock Style="{StaticResource Small}" Margin="0,10,0,0" TextAlignment="Center"
+                         Text="Le chrono démarre tout de suite. Un mini-chrono reste visible par-dessus tes fenêtres." />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- ===== ÉCRAN 2 : PARTIEL EN COURS ===== -->
+      <ScrollViewer x:Name="ScreenRun" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="28,0,28,24">
+        <StackPanel MaxWidth="820">
+          <Border x:Name="AlertBanner" Style="{StaticResource Card}" Background="{StaticResource PeachSoftBrush}" Visibility="Collapsed">
+            <StackPanel>
+              <TextBlock x:Name="AlertTitle" FontSize="19" FontWeight="SemiBold" Foreground="{StaticResource PeachStrongBrush}" TextWrapping="Wrap" />
+              <TextBlock x:Name="AlertText" Style="{StaticResource Body}" Margin="0,4,0,0" />
+            </StackPanel>
+          </Border>
+
+          <Border x:Name="ChronoCard" Style="{StaticResource Card}" Background="{StaticResource LavenderSoftBrush}">
+            <StackPanel>
+              <TextBlock x:Name="RunSubject" Style="{StaticResource H2}" HorizontalAlignment="Center" TextAlignment="Center" />
+              <Viewbox MaxHeight="170" Margin="0,4,0,0" StretchDirection="Both">
+                <TextBlock x:Name="ChronoText" Text="0:00:00" FontSize="120" FontWeight="SemiBold"
+                           FontFamily="Segoe UI Variable Display, Segoe UI" />
+              </Viewbox>
+              <TextBlock x:Name="ChronoCaption" Text="temps restant" HorizontalAlignment="Center" Style="{StaticResource Small}" FontSize="16" />
+              <ProgressBar x:Name="RunProgress" Style="{StaticResource RoundProgress}" Maximum="1" Margin="0,18,0,0" />
+              <UniformGrid Columns="3" Margin="0,16,0,0">
+                <StackPanel HorizontalAlignment="Center">
+                  <TextBlock Text="Début" Style="{StaticResource Label}" HorizontalAlignment="Center" />
+                  <TextBlock x:Name="RunStart" FontSize="20" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                </StackPanel>
+                <StackPanel HorizontalAlignment="Center">
+                  <TextBlock Text="Fin" Style="{StaticResource Label}" HorizontalAlignment="Center" />
+                  <TextBlock x:Name="RunEnd" FontSize="20" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                </StackPanel>
+                <StackPanel HorizontalAlignment="Center">
+                  <TextBlock Text="Durée" Style="{StaticResource Label}" HorizontalAlignment="Center" />
+                  <TextBlock x:Name="RunDuration" FontSize="20" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                </StackPanel>
+              </UniformGrid>
+            </StackPanel>
+          </Border>
+
+          <Border Style="{StaticResource Card}">
+            <StackPanel>
+              <WrapPanel HorizontalAlignment="Center">
+                <Button Content="Mini-chrono" Style="{StaticResource SkyButton}" Margin="6" Click="ToggleMini_Click" />
+                <Button Content="Relancer le chrono" Style="{StaticResource SoftButton}" Margin="6" Click="Restart_Click" />
+                <Button Content="Arrêter le partiel" Style="{StaticResource PeachButton}" Margin="6" Click="Stop_Click" />
+              </WrapPanel>
+              <TextBlock Style="{StaticResource Small}" Margin="0,12,0,0" TextAlignment="Center"
+                         Text="Alertes silencieuses à 30, 10 et 5 minutes. Surveillés : applis interdites, Wi-Fi, chargeur et batterie." />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- ===== ÉCRAN 3 : TERMINÉ ===== -->
+      <ScrollViewer x:Name="ScreenDone" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="28,0,28,24">
+        <StackPanel MaxWidth="820">
+          <Border Style="{StaticResource Card}" Background="{StaticResource PeachSoftBrush}">
+            <StackPanel>
+              <TextBlock x:Name="DoneTitle" Text="Temps écoulé" Style="{StaticResource H1}" />
+              <TextBlock Style="{StaticResource Body}" Margin="0,6,0,14" Text="Avant de fermer quoi que ce soit, coche chaque étape :" />
+              <CheckBox Style="{StaticResource BigCheck}" Margin="0,6">
+                <TextBlock TextWrapping="Wrap" Text="J'ai enregistré ma copie dans ONLYOFFICE (Ctrl + S)." />
+              </CheckBox>
+              <CheckBox Style="{StaticResource BigCheck}" Margin="0,6">
+                <TextBlock TextWrapping="Wrap" Text="Si c'était demandé : je l'ai aussi enregistrée en PDF (menu Fichier, format PDF)." />
+              </CheckBox>
+              <CheckBox Style="{StaticResource BigCheck}" Margin="0,6">
+                <TextBlock TextWrapping="Wrap" Text="J'ai joint le bon fichier au mail et je l'ai ouvert pour vérifier que c'est la bonne version." />
+              </CheckBox>
+              <CheckBox Style="{StaticResource BigCheck}" Margin="0,6">
+                <TextBlock TextWrapping="Wrap" Text="J'ai envoyé le mail et je le vois dans « Éléments envoyés »." />
+              </CheckBox>
+            </StackPanel>
+          </Border>
+
+          <Border Style="{StaticResource Card}">
+            <StackPanel>
+              <TextBlock Text="Après l'envoi" Style="{StaticResource H2}" />
+              <TextBlock Style="{StaticResource Body}"
+                         Text="Le son, la veille et les réglages modifiés par Mode Partiel reprennent leur état d'avant. Les applis fermées ne sont pas rouvertes." />
+              <WrapPanel Margin="0,14,0,0">
+                <Button x:Name="RestoreButton" Content="Remettre mon PC comme avant" Style="{StaticResource MintButton}" Margin="0,0,12,8" Click="Restore_Click" />
+                <Button x:Name="NewExamButton" Content="Préparer un nouveau partiel" Style="{StaticResource SoftButton}" Margin="0,0,0,8"
+                        Visibility="Collapsed" Click="NewExam_Click" />
+              </WrapPanel>
+              <ItemsControl x:Name="RestoreLogList" Margin="0,8,0,0">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding}" Style="{StaticResource Body}" Margin="0,2" />
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- ===== RÉGLAGES DE LA LISTE ===== -->
+      <ScrollViewer x:Name="ScreenSettings" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="28,0,28,24">
+        <StackPanel MaxWidth="820">
+          <Border Style="{StaticResource Card}">
+            <StackPanel>
+              <TextBlock Text="À fermer, même en arrière-plan" Style="{StaticResource H2}" />
+              <TextBlock Style="{StaticResource Small}" Margin="0,0,0,12"
+                         Text="Ces applis sont fermées, et arrêtées si elles tournent encore sans fenêtre. Les autres fenêtres ouvertes sont seulement fermées poliment." />
+              <ItemsControl x:Name="ToCloseList" ItemTemplate="{StaticResource ChipTemplate}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <WrapPanel />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+              </ItemsControl>
+              <Grid Margin="0,8,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="AddCloseBox" Style="{StaticResource Field}" ToolTip="Nom du programme, par exemple Discord" />
+                <Button Grid.Column="1" Content="Ajouter" Style="{StaticResource PrimaryButton}" Margin="10,0,0,0" Click="AddClose_Click" />
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <Border Style="{StaticResource Card}">
+            <StackPanel>
+              <TextBlock Text="Ne jamais fermer" Style="{StaticResource H2}" />
+              <TextBlock Style="{StaticResource Small}" Margin="0,0,0,12" Text="Par exemple Outlook, ONLYOFFICE ou un lecteur PDF dont tu as besoin." />
+              <ItemsControl x:Name="KeepList" ItemTemplate="{StaticResource ChipTemplate}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <WrapPanel />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+              </ItemsControl>
+              <Grid Margin="0,8,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="AddKeepBox" Style="{StaticResource Field}" ToolTip="Nom du programme" />
+                <Button Grid.Column="1" Content="Ajouter" Style="{StaticResource PrimaryButton}" Margin="10,0,0,0" Click="AddKeep_Click" />
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <Border Style="{StaticResource Card}">
+            <StackPanel>
+              <TextBlock Text="Ouvert en ce moment" Style="{StaticResource H2}" />
+              <TextBlock Style="{StaticResource Small}" Margin="0,0,0,12" Text="Tu ne connais pas le nom d'une appli ? Ouvre-la, puis choisis-la ici." />
+              <ItemsControl x:Name="RunningAppsList">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Grid Margin="0,0,0,8">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                      </Grid.ColumnDefinitions>
+                      <TextBlock Text="{Binding Label}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                      <Button Grid.Column="1" Content="À fermer" Tag="{Binding Name}" Style="{StaticResource SmallButton}" Margin="8,0,0,0" Click="RunningToClose_Click" />
+                      <Button Grid.Column="2" Content="À garder" Tag="{Binding Name}" Style="{StaticResource SmallButton}" Margin="8,0,0,0" Click="RunningToKeep_Click" />
+                    </Grid>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <TextBlock x:Name="SettingsMessage" Style="{StaticResource Body}" Foreground="{StaticResource RoseStrongBrush}" Margin="0,8,0,0" />
+            </StackPanel>
+          </Border>
+
+          <WrapPanel>
+            <Button Content="Retour" Style="{StaticResource PrimaryButton}" Margin="0,0,12,8" Click="CloseSettings_Click" />
+            <Button Content="Revenir à la liste par défaut" Style="{StaticResource SoftButton}" Margin="0,0,0,8" Click="ResetLists_Click" />
+          </WrapPanel>
+        </StackPanel>
+      </ScrollViewer>
+    </Grid>
+  </Grid>
+</Window>
