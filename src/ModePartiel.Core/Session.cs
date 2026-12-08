@@ -7,10 +7,11 @@ public enum SessionPhase { Prepared, Running, Finished }
 
 /// <summary>
 /// État enregistré sur le disque à chaque étape : après un plantage ou un redémarrage,
-/// le chrono reprend et le PC peut être remis comme avant.
+/// le chrono reprend et le PC peut être remis comme avant (Studia).
 /// </summary>
 public sealed class SessionState
 {
+    public ExamMode Mode { get; set; } = ExamMode.Partiel;
     public string Subject { get; set; } = "";
     public int BaseMinutes { get; set; }
     public bool TiersTemps { get; set; }
@@ -19,15 +20,21 @@ public sealed class SessionState
     public SessionPhase Phase { get; set; }
     public DateTimeOffset? Start { get; set; }
     public DateTimeOffset? End { get; set; }
-    public bool DndConfirmed { get; set; }
 
-    /// <summary>État du son avant Mode Partiel (null = son jamais modifié).</summary>
+    /// <summary>État du son avant Studia (null = son jamais modifié).</summary>
     public bool? OriginalMuted { get; set; }
     public bool SleepBlocked { get; set; }
     public bool AutoStartAdded { get; set; }
 
+    /// <summary>Bluetooth allumé avant Studia (null = jamais modifié).</summary>
+    public bool? OriginalBluetoothOn { get; set; }
+
+    /// <summary>Mode « Ne pas déranger » de Windows avant Studia (null = jamais modifié).</summary>
+    public int? OriginalDndProfile { get; set; }
+
     [JsonIgnore]
-    public bool HasChangesToRestore => OriginalMuted.HasValue || SleepBlocked || AutoStartAdded;
+    public bool HasChangesToRestore => OriginalMuted.HasValue || SleepBlocked || AutoStartAdded
+                                       || OriginalBluetoothOn.HasValue || OriginalDndProfile.HasValue;
 }
 
 /// <summary>Lecture/écriture JSON sûre : écriture atomique, fichier abîmé mis de côté.</summary>

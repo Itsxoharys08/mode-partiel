@@ -37,4 +37,15 @@ internal static class NativeMethods
         public int BatteryLifeTime;
         public int BatteryFullLifeTime;
     }
+
+    [DllImport("ntdll.dll")]
+    internal static extern int NtQueryWnfStateData(ref ulong stateName, IntPtr typeId, IntPtr explicitScope,
+                                                   out uint changeStamp, byte[] buffer, ref uint bufferSize);
+
+    [DllImport("ntdll.dll")]
+    internal static extern int NtUpdateWnfStateData(ref ulong stateName, byte[] buffer, int length, IntPtr typeId,
+                                                    IntPtr explicitScope, uint matchingChangeStamp, uint checkStamp);
+
+    [DllImport("user32.dll", SetLastError = true)] internal static extern bool RegisterHotKey(IntPtr hWnd, int id, uint modifiers, uint vk);
+    [DllImport("user32.dll")] internal static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 }

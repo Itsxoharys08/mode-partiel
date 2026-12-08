@@ -3,33 +3,43 @@ using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using ModePartiel.App.Systeme;
 using ModePartiel.Core;
+using static ModePartiel.App.Systeme.NativeMethods;
 
 namespace ModePartiel.App;
 
 public sealed record AppChip(string Name, string Label, bool IsKeep);
 public sealed record RunningApp(string Name, string Label);
 
+/// <summary>Une ligne « à voir » (problème ou info de simulation), avec un bouton facultatif.</summary>
+public sealed record Issue(string Text, string? ActionKey = null, string? ActionLabel = null, bool Info = false);
+
 public partial class MainWindow : Window
 {
-    readonly JsonStore<AppLists> _settingsStore = new(AppPaths.SettingsFile);
+    readonly JsonStore<StudiaSettings> _settingsStore = new(AppPaths.SettingsFile);
     readonly JsonStore<SessionState> _sessionStore = new(AppPaths.SessionFile);
-    readonly ObservableCollection<CheckItem> _checks = [];
-    readonly ObservableCollection<string> _prepLog = [];
-    readonly ObservableCollection<string> _restoreLog = [];
+    readonly ObservableCollection<Issue> _issues = [];
+    readonly ObservableCollection<Issue> _endProblems = [];
     readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromMilliseconds(250) };
     readonly DispatcherTimer _monitor = new() { Interval = TimeSpan.FromSeconds(5) };
-    readonly DispatcherTimer _previewTimer = new() { Interval = TimeSpan.FromSeconds(20) };
+    readonly DispatcherTimer _homeTimer = new() { Interval = TimeSpan.FromSeconds(20) };
+    readonly DispatcherTimer _closeTimer = new() { Interval = TimeSpan.FromSeconds(1) };
 
-    AppLists _lists = AppLists.CreateDefault();
+    StudiaSettings _settings = new();
     SessionState? _session;
+    ExamMode _mode = ExamMode.Partiel;
     int _hours = 2, _minutes;
-    bool _dndConfirmed, _busy, _checking, _monitorBusy;
+    bool _busy, _monitorBusy, _editingPermissions, _closingAfterRestore;
+    int _closeCountdown;
     AlertTracker _alerts = new();
+    SaveReminder _reminder = new();
     MiniChronoWindow? _mini;
     bool _miniHiddenByUser;
 
@@ -38,28 +48,38 @@ public partial class MainWindow : Window
     bool _netAlerted, _chargerAlerted, _battery20Alerted, _battery10Alerted;
     int _monitorTicks;
 
+    const int HotkeyId = 0x5354;
+
     internal bool AutotestMode { get; set; }
-    internal IReadOnlyList<CheckItem> Checks => _checks;
-    internal IReadOnlyList<string> PrepLog => _prepLog;
     internal bool SessionEnding { get; set; }
+    internal IReadOnlyList<Issue> Issues => _issues;
 
     public MainWindow()
     {
         InitializeComponent();
-        ChecksList.ItemsSource = _checks;
-        PrepLogList.ItemsSource = _prepLog;
-        RestoreLogList.ItemsSource = _restoreLog;
+        IssuesList.ItemsSource = _issues;
+        EndProblems.ItemsSource = _endProblems;
+        EndReminders.ItemsSource = new[]
+        {
+            "Enregistre ta copie (Ctrl + S)",
+            "Exporte-la en PDF si on te le demande",
+            "Vérifie la pièce jointe dans Outlook",
+            "Envoie ta copie",
+        };
+        _issues.CollectionChanged += (_, _) => IssuesCard.Visibility = _issues.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         _clock.Tick += (_, _) => ClockTick();
         _monitor.Tick += async (_, _) => await MonitorTick();
-        _previewTimer.Tick += (_, _) => UpdateDurationTexts();
+        _homeTimer.Tick += async (_, _) => { UpdateDurationTexts(); await RefreshStatusAsync(); };
+        _closeTimer.Tick += (_, _) => CloseTick();
         Loaded += OnLoaded;
-        // Le gros chrono rétrécit sur les petits écrans (150 %) pour rester visible sans défiler.
-        SizeChanged += (_, _) => ChronoBox.MaxHeight = Math.Clamp(ActualHeight * 0.24, 70, 170);
+        StateChanged += (_, _) => Root.Margin = WindowState == WindowState.Maximized ? new Thickness(7) : new Thickness(0);
+        // Le chrono rétrécit sur les petits écrans (150 %) pour rester visible sans défiler.
+        SizeChanged += (_, _) => ChronoBox.MaxHeight = Math.Clamp(ActualHeight * 0.45, 180, 340);
         try
         {
             var icon = BitmapFrame.Create(new Uri("pack://application:,,,/Assets/icon-256.png"));
             Icon = icon;
-            Logo.Source = icon;
+            Logo.Source = WelcomeLogo.Source = EndLogo.Source = icon;
         }
         catch { /* sans icône, l'appli marche quand même */ }
     }
@@ -69,43 +89,54 @@ public partial class MainWindow : Window
     async void OnLoaded(object? sender, RoutedEventArgs e)
     {
         FitToScreen();
-        _lists = _settingsStore.Load() ?? AppLists.CreateDefault();
-        _lists.Sanitize();
+        _settings = AutotestMode ? new StudiaSettings() : LoadSettings();
+        _mode = _settings.LastMode;
         _session = AutotestMode ? null : _sessionStore.Load();
-
-        if (_session is { } s)
-        {
-            SubjectBox.Text = s.Subject;
-            if (s.BaseMinutes > 0) { _hours = Math.Min(s.BaseMinutes / 60, ExamTiming.MaxHours); _minutes = s.BaseMinutes % 60 / 5 * 5; }
-            TiersBox.IsChecked = s.TiersTemps;
-            SimulationBox.IsChecked = s.Simulation;
-            _dndConfirmed = s.DndConfirmed;
-            if (!s.Simulation && s.SleepBlocked) PowerService.BlockSleep();
-
-            if (s.Phase == SessionPhase.Running && s.End is { } end && s.Start is not null)
-            {
-                ShowRunning();
-                if (end > DateTimeOffset.Now)
-                    ShowAlert("Chrono repris", $"Mode Partiel s'était fermé. Le chrono a continué : fin toujours prévue à {ExamTiming.FormatClock(end.ToLocalTime())}.", toast: false);
-                else FinishExam(timeUp: true);
-            }
-            else if (s.Phase == SessionPhase.Finished) ShowDone(timeUp: true);
-            else
-            {
-                ShowPrep();
-                if (s.HasChangesToRestore)
-                {
-                    ResumeText.Text = "Ton PC avait déjà été préparé (son coupé, veille bloquée). Tu peux démarrer le partiel, ou tout remettre comme avant.";
-                    ResumeBanner.Visibility = Visibility.Visible;
-                }
-            }
-        }
-        else ShowPrep();
-
-        UpdateDurationTexts();
         UpdateSimulationBadge();
-        _previewTimer.Start();
-        await RunChecksAsync();
+
+        if (_session is { Phase: SessionPhase.Running, Start: not null, End: { } end })
+        {
+            _mode = _session.Mode;
+            if (end > DateTimeOffset.Now)
+            {
+                if (!_session.Simulation && _session.SleepBlocked) PowerService.BlockSleep();
+                ShowRunning();
+                ShowPill($"Chrono repris : fin toujours prévue à {ExamTiming.FormatClock(end.ToLocalTime())}.");
+            }
+            else await FinishExamAsync(timeUp: true);
+            return;
+        }
+        if (_session is { HasChangesToRestore: true })
+        {
+            // Studia s'était fermé avant d'avoir tout remis : on le fait maintenant, sans bruit.
+            await RestorePcAsync();
+        }
+        _session = null;
+        TryDeleteSession();
+
+        if (_settings.PermissionsGranted) ShowHome();
+        else ShowWelcome(edit: false);
+    }
+
+    StudiaSettings LoadSettings()
+    {
+        var s = _settingsStore.Load();
+        if (s is null)
+        {
+            s = new StudiaSettings();
+            // Reprend ta liste d'applis de l'ancienne version (Mode Partiel), si elle existe.
+            try { if (new JsonStore<AppLists>(AppPaths.OldSettingsFile).Load() is { } old) s.Lists = old; }
+            catch { /* tant pis, liste par défaut */ }
+        }
+        s.Sanitize();
+        return s;
+    }
+
+    void SaveSettings()
+    {
+        if (AutotestMode) return;
+        try { _settingsStore.Save(_settings); }
+        catch (Exception ex) { App.LogError("Enregistrement des réglages", ex); }
     }
 
     /// <summary>Taille de fenêtre adaptée à l'écran (100 %, 125 %, 150 %…).</summary>
@@ -118,109 +149,387 @@ public partial class MainWindow : Window
         Top = area.Top + (area.Height - Height) / 2;
     }
 
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        if (AutotestMode) return;
+        try
+        {
+            var source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+            source?.AddHook(WndProc);
+            // Ctrl + Alt + M : afficher ou cacher le mini-chrono, depuis n'importe quelle appli.
+            RegisterHotKey(source!.Handle, HotkeyId, 0x0001 | 0x0002 | 0x4000, 0x4D);
+        }
+        catch (Exception ex) { App.LogError("Raccourci clavier", ex); }
+    }
+
+    IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == 0x0312 && wParam.ToInt32() == HotkeyId && _session?.Phase == SessionPhase.Running)
+        {
+            ToggleMini_Click(this, new RoutedEventArgs());
+            handled = true;
+        }
+        return IntPtr.Zero;
+    }
+
     // ---------------------------------------------------------------- Navigation
 
-    void ShowScreen(ScrollViewer screen, int step)
+    void ShowScreen(FrameworkElement screen)
     {
-        foreach (var s in new[] { ScreenPrep, ScreenRun, ScreenDone, ScreenSettings })
+        foreach (var s in new FrameworkElement[] { ScreenWelcome, ScreenHome, ScreenLaunching, ScreenRun, ScreenEnd, ScreenSettings })
             s.Visibility = s == screen ? Visibility.Visible : Visibility.Collapsed;
-        var pills = new[] { Pill1, Pill2, Pill3 };
-        for (int i = 0; i < pills.Length; i++)
-            pills[i].Background = (Brush)FindResource(i + 1 == step ? "LavenderBrush" : "LavenderSoftBrush");
-        screen.ScrollToTop();
+        (screen as ScrollViewer)?.ScrollToTop();
+        bool examOn = _session?.Phase == SessionPhase.Running || screen == ScreenLaunching;
+        SettingsButton.IsEnabled = !examOn && screen != ScreenWelcome;
+        if (screen == ScreenHome) _homeTimer.Start(); else _homeTimer.Stop();
+        SpinnerRotate.BeginAnimation(RotateTransform.AngleProperty, screen == ScreenLaunching
+            ? new DoubleAnimation(0, 360, TimeSpan.FromSeconds(1.1)) { RepeatBehavior = RepeatBehavior.Forever }
+            : null);
     }
 
-    internal void ShowPrep() => ShowScreen(ScreenPrep, 1);
-
-    internal void ShowRunning()
+    internal void ShowWelcome(bool edit)
     {
-        if (_session?.Start is not { } start || _session.End is not { } end) return;
-        ShowScreen(ScreenRun, 2);
-        RunSubject.Text = string.IsNullOrWhiteSpace(_session.Subject) ? "Partiel" : _session.Subject;
-        RunStart.Text = ExamTiming.FormatClock(start.ToLocalTime());
-        RunEnd.Text = ExamTiming.FormatClock(end.ToLocalTime());
-        RunDuration.Text = ExamTiming.FormatDuration(_session.TotalMinutes) + (_session.TiersTemps ? " (tiers-temps)" : "");
-        _alerts = new AlertTracker();
-        _alerts.Check(Countdown.Remaining(end, DateTimeOffset.Now)); // pas d'alerte immédiate pour un seuil déjà passé
-        ResetMonitorFlags();
-        ClockTick();
-        _clock.Start();
-        _monitor.Start();
-        if (!_miniHiddenByUser) ShowMini();
+        _editingPermissions = edit;
+        var p = _settings.Permissions;
+        PermCloseApps.IsChecked = p.CloseApps;
+        PermBluetooth.IsChecked = p.Bluetooth;
+        PermNotifications.IsChecked = p.Notifications;
+        PermSound.IsChecked = p.Sound;
+        PermSleep.IsChecked = p.Sleep;
+        PermOpenApps.IsChecked = p.OpenApps;
+        WelcomeTitle.Text = edit ? "Autorisations" : "Bienvenue sur Studia";
+        WelcomeText.Text = edit
+            ? "Choisis ce que Studia peut faire tout seul quand tu lances un partiel."
+            : "Un clic, et ton PC se prépare tout seul pour ton partiel. Pour ça, Studia a besoin de ton accord, une seule fois.";
+        GrantButton.Content = edit ? "Enregistrer" : "J'autorise";
+        ShowScreen(ScreenWelcome);
     }
 
-    internal void ShowDone(bool timeUp)
+    async void Grant_Click(object sender, RoutedEventArgs e) => await GrantAsync();
+
+    internal async Task GrantAsync()
     {
-        ShowScreen(ScreenDone, 3);
-        DoneTitle.Text = timeUp ? "Temps écoulé : envoie ta copie" : "Partiel terminé : envoie ta copie";
-        bool restored = _session is null || !_session.HasChangesToRestore;
-        RestoreButton.IsEnabled = !restored;
-        NewExamButton.Visibility = restored ? Visibility.Visible : Visibility.Collapsed;
+        var p = _settings.Permissions;
+        p.CloseApps = PermCloseApps.IsChecked == true;
+        p.Bluetooth = PermBluetooth.IsChecked == true;
+        p.Notifications = PermNotifications.IsChecked == true;
+        p.Sound = PermSound.IsChecked == true;
+        p.Sleep = PermSleep.IsChecked == true;
+        p.OpenApps = PermOpenApps.IsChecked == true;
+        _settings.PermissionsGranted = true;
+        SaveSettings();
+        if (p.Bluetooth && !AutotestMode)
+        {
+            // Demande à Windows le droit de piloter le Bluetooth maintenant, pas pendant le partiel.
+            try { await BluetoothService.RequestAccessAsync(); }
+            catch (Exception ex) { App.LogError("Autorisation Bluetooth", ex); }
+        }
+        if (_editingPermissions) ShowSettings(); else ShowHome();
+    }
+
+    internal void ShowHome()
+    {
+        ShowScreen(ScreenHome);
+        TabPartiel.IsChecked = _mode == ExamMode.Partiel;
+        TabEval.IsChecked = _mode == ExamMode.Eval;
+        ApplyMode();
+        _ = RefreshStatusAsync();
     }
 
     internal void ShowSettings()
     {
-        ShowScreen(ScreenSettings, 1);
+        SimulationBox.IsChecked = _settings.Simulation;
+        ReminderBox.IsChecked = _settings.SaveReminder;
+        ShowScreen(ScreenSettings);
         RefreshSettingsLists();
         _ = RefreshRunningAppsAsync();
     }
 
-    // ---------------------------------------------------------------- Écran Préparation
+    void OpenSettings_Click(object sender, RoutedEventArgs e) => ShowSettings();
+    void CloseSettings_Click(object sender, RoutedEventArgs e) { SettingsMessage.Text = ""; ShowHome(); }
+    void EditPermissions_Click(object sender, RoutedEventArgs e) => ShowWelcome(edit: true);
+    void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    void Close_Click(object sender, RoutedEventArgs e) => Close();
+
+    // ---------------------------------------------------------------- Accueil
 
     int? BaseMinutes => ExamTiming.BaseMinutes(_hours, _minutes);
+
+    void Mode_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        _mode = TabEval.IsChecked == true ? ExamMode.Eval : ExamMode.Partiel;
+        _settings.LastMode = _mode;
+        SaveSettings();
+        ApplyMode();
+    }
+
+    internal void SelectMode(ExamMode mode)
+    {
+        _mode = mode;
+        TabPartiel.IsChecked = mode == ExamMode.Partiel;
+        TabEval.IsChecked = mode == ExamMode.Eval;
+        ApplyMode();
+    }
+
+    void ApplyMode()
+    {
+        int m = _settings.MinutesFor(_mode);
+        _hours = m / 60;
+        _minutes = m % 60 / 5 * 5;
+        TiersBox.IsChecked = _settings.TiersTemps;
+        StartButton.Content = _mode == ExamMode.Eval ? "Lancer l'éval" : "Lancer le partiel";
+        ModeNote.Text = _mode == ExamMode.Eval
+            ? "Éval : chrono, son et notifications coupés. Tes applis restent ouvertes."
+            : "Partiel : Studia ferme les applis inutiles, coupe tout ce qui dérange et ouvre Outlook et ONLYOFFICE.";
+        UpdateDurationTexts();
+    }
 
     internal void UpdateDurationTexts()
     {
         HoursText.Text = $"{_hours} h";
-        MinutesText.Text = $"{_minutes:00} min";
+        MinutesText.Text = $"{_minutes:00}";
         if (BaseMinutes is not int b)
         {
             TotalText.Text = "Choisis une durée.";
-            EndPreviewText.Text = "";
             StartButton.IsEnabled = false;
             return;
         }
         int total = ExamTiming.TotalMinutes(b, TiersBox.IsChecked == true);
-        TotalText.Text = $"Temps total : {ExamTiming.FormatDuration(total)}";
-        EndPreviewText.Text = $"Si tu démarres maintenant, fin à {ExamTiming.FormatClock(ExamTiming.EndTime(DateTimeOffset.Now, total))}.";
-        StartButton.IsEnabled = true;
+        string end = ExamTiming.FormatClock(ExamTiming.EndTime(DateTimeOffset.Now, total));
+        TotalText.Text = TiersBox.IsChecked == true
+            ? $"Avec tiers-temps : {ExamTiming.FormatDuration(total)} · fin à {end}"
+            : $"Fin à {end}";
+        StartButton.IsEnabled = !_busy;
     }
 
-    void HoursMinus_Click(object s, RoutedEventArgs e) { _hours = Math.Max(0, _hours - 1); UpdateDurationTexts(); }
-    void HoursPlus_Click(object s, RoutedEventArgs e) { _hours = Math.Min(ExamTiming.MaxHours, _hours + 1); UpdateDurationTexts(); }
-    void MinutesMinus_Click(object s, RoutedEventArgs e) { _minutes = _minutes == 0 ? 55 : _minutes - 5; UpdateDurationTexts(); }
-    void MinutesPlus_Click(object s, RoutedEventArgs e) { _minutes = _minutes == 55 ? 0 : _minutes + 5; UpdateDurationTexts(); }
-    void Tiers_Click(object s, RoutedEventArgs e) => UpdateDurationTexts();
+    internal string TotalTextValue => TotalText.Text;
 
-    void Simulation_Click(object s, RoutedEventArgs e)
+    void StoreDuration()
     {
-        if (_session is { HasChangesToRestore: true } && SimulationBox.IsChecked == true)
+        if (BaseMinutes is not int b) return;
+        if (_mode == ExamMode.Eval) _settings.EvalMinutes = b; else _settings.PartielMinutes = b;
+        _settings.TiersTemps = TiersBox.IsChecked == true;
+        UpdateDurationTexts();
+    }
+
+    void HoursMinus_Click(object s, RoutedEventArgs e) { _hours = Math.Max(0, _hours - 1); StoreDuration(); }
+    void HoursPlus_Click(object s, RoutedEventArgs e) { _hours = Math.Min(ExamTiming.MaxHours, _hours + 1); StoreDuration(); }
+    void MinutesMinus_Click(object s, RoutedEventArgs e) { _minutes = _minutes == 0 ? 55 : _minutes - 5; StoreDuration(); }
+    void MinutesPlus_Click(object s, RoutedEventArgs e) { _minutes = _minutes == 55 ? 0 : _minutes + 5; StoreDuration(); }
+    void Tiers_Click(object s, RoutedEventArgs e) { StoreDuration(); SaveSettings(); }
+
+    /// <summary>Petits voyants de l'accueil : internet, chargeur, Windows Update, disque.</summary>
+    internal async Task RefreshStatusAsync()
+    {
+        var problems = new List<string>();
+        void Dot(Ellipse dot, bool? ok) => dot.Fill = Ui.Brush(ok switch { true => "MintBrush", false => "RoseBrush", _ => "FaintTextBrush" });
+        try
         {
-            Dialogs.Info(this, "Simulation", "Ton PC a déjà été préparé pour de vrai. Remets-le comme avant pour passer en simulation.");
-            SimulationBox.IsChecked = false;
+            bool wifi = NetworkService.WifiConnected();
+            bool internet = await NetworkService.InternetWorks();
+            Dot(WifiDot, internet);
+            WifiText.Text = internet ? (wifi ? "Wi-Fi" : "Internet") : "Pas d'internet";
+            if (!internet) problems.Add(wifi ? "Le Wi-Fi est connecté mais internet ne marche pas." : "Connecte-toi au Wi-Fi.");
         }
-        UpdateSimulationBadge();
+        catch (Exception ex) { Dot(WifiDot, null); App.LogError("État internet", ex); }
+
+        try
+        {
+            var p = PowerService.Read();
+            if (!p.HasBattery) { Dot(PowerDot, true); PowerText.Text = "Secteur"; }
+            else
+            {
+                bool charging = p.OnCharger == true;
+                string pct = p.Percent is int v ? $" {v} %" : "";
+                PowerText.Text = (charging ? "En charge" : "Batterie") + pct;
+                bool low = p.Percent is int v2 && v2 < 30;
+                Dot(PowerDot, charging || !low ? (charging ? true : null) : false);
+                if (!charging) problems.Add("Branche ton chargeur.");
+            }
+        }
+        catch (Exception ex) { Dot(PowerDot, null); App.LogError("État batterie", ex); }
+
+        try
+        {
+            bool reboot = await Task.Run(WindowsUpdateService.RebootPending);
+            double disk = await Task.Run(DiskService.FreeGigabytes);
+            Dot(UpdateDot, !reboot && disk >= 1);
+            UpdateText.Text = reboot ? "Redémarrage en attente" : disk < 1 ? "Disque presque plein" : "Windows à jour";
+            if (reboot) problems.Add("Windows attend un redémarrage : redémarre le PC AVANT le partiel.");
+            if (disk < 1) problems.Add($"Il ne reste que {disk:0.#} Go sur le disque.");
+        }
+        catch (Exception ex) { Dot(UpdateDot, null); App.LogError("État Windows Update", ex); }
+
+        StatusDetail.Text = string.Join("  ·  ", problems);
+        StatusDetail.Visibility = problems.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    bool Simulating => SimulationBox.IsChecked == true;
+    // ---------------------------------------------------------------- Lancement automatique
 
-    internal void UpdateSimulationBadge()
-    {
-        bool sim = _session?.Simulation ?? Simulating;
-        SimBadge.Visibility = sim || Simulating ? Visibility.Visible : Visibility.Collapsed;
-    }
+    async void Start_Click(object sender, RoutedEventArgs e) => await LaunchAsync();
 
-    /// <summary>Crée ou met à jour la session et l'enregistre tout de suite (pour la reprise).</summary>
-    SessionState EnsureSession()
+    internal async Task LaunchAsync()
     {
-        _session ??= new SessionState { Phase = SessionPhase.Prepared };
-        _session.Subject = SubjectBox.Text.Trim();
-        _session.BaseMinutes = BaseMinutes ?? 0;
-        _session.TiersTemps = TiersBox.IsChecked == true;
-        _session.Simulation = Simulating;
-        _session.DndConfirmed = _dndConfirmed;
+        if (_busy || BaseMinutes is not int baseMinutes) return;
+        _busy = true;
+        StoreDuration();
+        SaveSettings();
+        bool sim = _settings.Simulation;
+        _issues.Clear();
+        _session = new SessionState
+        {
+            Mode = _mode, Subject = SubjectBox.Text.Trim(), BaseMinutes = baseMinutes,
+            TiersTemps = TiersBox.IsChecked == true, Simulation = sim, Phase = SessionPhase.Prepared,
+        };
         SaveSession();
-        return _session;
+        LaunchTitle.Text = _mode == ExamMode.Eval ? "On prépare ton éval…" : "On prépare ton PC…";
+        ShowScreen(ScreenLaunching);
+        var started = DateTime.UtcNow;
+
+        foreach (var step in LaunchPlan.For(_mode, _settings.Permissions))
+        {
+            try { await RunStepAsync(step, sim); }
+            catch (Exception ex)
+            {
+                App.LogError("Lancement : " + step, ex);
+                _issues.Add(new Issue($"Une étape n'a pas marché ({StepName(step)}) : {ex.Message}"));
+            }
+        }
+        if (sim) _issues.Insert(0, new Issue("Simulation : rien n'a été fermé ni modifié sur ton PC.", Info: true));
+
+        // Laisse le temps de voir l'écran de préparation, sans le faire durer.
+        var shown = DateTime.UtcNow - started;
+        if (!AutotestMode && shown < TimeSpan.FromSeconds(1.5)) await Task.Delay(TimeSpan.FromSeconds(1.5) - shown);
+        _busy = false;
+        StartExam(baseMinutes);
+    }
+
+    static string StepName(LaunchStep s) => s switch
+    {
+        LaunchStep.CloseApps => "fermeture des applis",
+        LaunchStep.Sound => "son",
+        LaunchStep.Sleep => "mise en veille",
+        LaunchStep.Notifications => "Ne pas déranger",
+        LaunchStep.Bluetooth => "Bluetooth",
+        LaunchStep.OpenOutlook => "Outlook",
+        _ => "ONLYOFFICE",
+    };
+
+    async Task RunStepAsync(LaunchStep step, bool sim)
+    {
+        var s = _session!;
+        switch (step)
+        {
+            case LaunchStep.CloseApps:
+                LaunchStepText.Text = "Fermeture des applis…";
+                if (sim)
+                {
+                    var preview = await Task.Run(() => ClosePlanner.Preview(AppScanner.VisibleWindows(), AppScanner.Processes(), _settings.Lists,
+                                                                           Environment.ProcessId, AppScanner.CurrentSessionId));
+                    _issues.Add(new Issue(preview.Count == 0 ? "Simulation : aucune appli à fermer."
+                        : $"Simulation : Studia aurait fermé {string.Join(", ", preview.Take(8))}{(preview.Count > 8 ? "…" : "")}.", Info: true));
+                    return;
+                }
+                var report = await Task.Run(() => AppCloser.Close(_settings.Lists));
+                foreach (var still in report.StillOpen.Distinct())
+                    _issues.Add(new Issue($"« {Short(still)} » est resté ouvert : il a sûrement un travail non enregistré. Enregistre, puis ferme-le."));
+                foreach (var err in report.Errors) _issues.Add(new Issue(err));
+                break;
+
+            case LaunchStep.Sound:
+                LaunchStepText.Text = "Son coupé…";
+                if (sim) return;
+                bool before = AudioService.IsMuted();
+                s.OriginalMuted ??= before;
+                SaveSession();
+                AudioService.SetMute(true);
+                if (!AudioService.IsMuted()) _issues.Add(new Issue("Le son n'a pas pu être coupé : coupe-le toi-même."));
+                break;
+
+            case LaunchStep.Sleep:
+                if (sim) return;
+                if (PowerService.BlockSleep()) { s.SleepBlocked = true; SaveSession(); }
+                else _issues.Add(new Issue("Windows a refusé de bloquer la mise en veille : touche la souris de temps en temps."));
+                break;
+
+            case LaunchStep.Notifications:
+                LaunchStepText.Text = "Ne pas déranger…";
+                if (sim) return;
+                int? current = FocusService.Read();
+                if (current is int c && c != FocusService.Off) return; // déjà activé par toi
+                s.OriginalDndProfile = current ?? FocusService.Off;
+                SaveSession();
+                bool dnd = await Task.Run(() => FocusService.Set(FocusService.On));
+                if (!dnd) _issues.Add(new Issue("Windows n'a pas laissé Studia activer « Ne pas déranger ».", "open-dnd", "Ouvrir le réglage"));
+                break;
+
+            case LaunchStep.Bluetooth:
+                LaunchStepText.Text = "Bluetooth coupé…";
+                var (on, present) = await BluetoothService.ReadAsync();
+                if (!present || !on) return;
+                if (sim) { _issues.Add(new Issue("Simulation : le Bluetooth est allumé, Studia l'aurait coupé.", Info: true)); return; }
+                s.OriginalBluetoothOn = true;
+                SaveSession();
+                if (!await BluetoothService.SetAsync(false))
+                    _issues.Add(new Issue("Le Bluetooth n'a pas pu être coupé.", "open-bluetooth", "Ouvrir le réglage"));
+                break;
+
+            case LaunchStep.OpenOutlook:
+                LaunchStepText.Text = "Ouverture d'Outlook…";
+                OpenApp("Outlook", AppLauncher.OutlookProcesses, AppLauncher.FindOutlook(), sim);
+                break;
+
+            case LaunchStep.OpenOnlyoffice:
+                LaunchStepText.Text = "Ouverture d'ONLYOFFICE…";
+                OpenApp("ONLYOFFICE", AppLauncher.OnlyofficeProcesses, AppLauncher.FindOnlyoffice(), sim);
+                break;
+        }
+    }
+
+    static string Short(string label) => label.Length <= 60 ? label : label[..57] + "…";
+
+    void OpenApp(string name, string[] processes, AppLauncher.Found? found, bool sim)
+    {
+        if (AppScanner.IsRunning(processes)) return;
+        if (found is null) { _issues.Add(new Issue($"{name} est introuvable sur ce PC : ouvre-le depuis le menu Démarrer.")); return; }
+        if (sim) { _issues.Add(new Issue($"Simulation : {found.Name} aurait été ouvert.", Info: true)); return; }
+        try { AppLauncher.Start(found); }
+        catch (Exception ex) { _issues.Add(new Issue($"{name} n'a pas pu s'ouvrir ({ex.Message}) : ouvre-le toi-même.")); }
+    }
+
+    void IssueAction_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string key }) return;
+        try
+        {
+            switch (key)
+            {
+                case "open-dnd": SettingsPages.Open(SettingsPages.Notifications); break;
+                case "open-bluetooth": SettingsPages.Open(SettingsPages.Bluetooth); break;
+            }
+        }
+        catch (Exception ex) { Dialogs.Info(this, "Action impossible", "Ça n'a pas marché : " + ex.Message); }
+    }
+
+    internal void StartExam(int baseMinutes)
+    {
+        var s = _session ??= new SessionState { Mode = _mode, Simulation = _settings.Simulation };
+        var now = DateTimeOffset.Now;
+        s.BaseMinutes = baseMinutes;
+        s.TotalMinutes = ExamTiming.TotalMinutes(baseMinutes, s.TiersTemps);
+        s.Start = now;
+        s.End = ExamTiming.EndTime(now, s.TotalMinutes);
+        s.Phase = SessionPhase.Running;
+        if (!s.Simulation && !AutotestMode)
+        {
+            try { AutoStartService.Add(); s.AutoStartAdded = true; }
+            catch (Exception ex) { App.LogError("Relance automatique", ex); }
+        }
+        SaveSession();
+        _miniHiddenByUser = false;
+        ShowRunning();
     }
 
     void SaveSession()
@@ -230,251 +539,70 @@ public partial class MainWindow : Window
         catch (Exception ex) { App.LogError("Enregistrement de la session", ex); }
     }
 
-    async void Prepare_Click(object sender, RoutedEventArgs e) => await PrepareAsync(askConfirmation: true);
-
-    internal async Task PrepareAsync(bool askConfirmation)
+    void TryDeleteSession()
     {
-        if (_busy) return;
-        bool sim = Simulating;
-        var preview = await Task.Run(() => ClosePlanner.Preview(AppScanner.VisibleWindows(), AppScanner.Processes(), _lists,
-                                                               Environment.ProcessId, AppScanner.CurrentSessionId));
-        if (askConfirmation)
-        {
-            var bullets = new List<string>();
-            bullets.Add(preview.Count == 0 ? "Aucune application à fermer pour l'instant." : "Fermer proprement :");
-            bullets.AddRange(preview.Select(p => "    • " + p));
-            bullets.Add("Couper le son");
-            bullets.Add("Empêcher la mise en veille de l'écran et du PC");
-            bullets.Add("Ouvrir Outlook et ONLYOFFICE");
-            bullets.Add("Ouvrir le réglage « Ne pas déranger »");
-            var intro = sim
-                ? "SIMULATION : rien ne sera fermé ni modifié. Voici ce qui serait fait :"
-                : "Enregistre ton travail avant de continuer. Une appli qui demande « Enregistrer ? » ne sera jamais fermée de force : elle te sera signalée.";
-            if (!Dialogs.Confirm(this, "Préparer mon PC ?", intro, bullets, sim ? "Lancer la simulation" : "Oui, préparer", "Annuler")) return;
-        }
-
-        _busy = true;
-        PrepareButton.IsEnabled = false;
-        _prepLog.Clear();
-        try
-        {
-            var session = EnsureSession();
-            UpdateSimulationBadge();
-
-            // 1. Applications
-            if (sim)
-            {
-                Log(preview.Count == 0 ? "✓ Simulation : aucune appli à fermer." : $"✓ Simulation : {preview.Count} élément(s) auraient été fermés (rien n'a été fermé).");
-            }
-            else
-            {
-                Log("… Fermeture des applications (quelques secondes)…");
-                try
-                {
-                    var report = await Task.Run(() => AppCloser.Close(_lists));
-                    _prepLog.RemoveAt(_prepLog.Count - 1);
-                    Log(report.Closed.Count == 0 ? "✓ Aucune appli à fermer." : $"✓ Fermé : {string.Join(", ", report.Closed.Select(Short).Distinct())}.");
-                    foreach (var still in report.StillOpen)
-                        Log($"⚠ {Short(still)} ne s'est pas fermée : elle a peut-être un travail non enregistré. Enregistre puis ferme-la toi-même.");
-                    foreach (var err in report.Errors) Log("⚠ " + err);
-                }
-                catch (Exception ex) { Log("⚠ La fermeture des applis a échoué : " + ex.Message); }
-            }
-
-            // 2. Son
-            if (sim) Log("✓ Simulation : le son n'a pas été coupé.");
-            else
-            {
-                try
-                {
-                    bool before = AudioService.IsMuted();
-                    session.OriginalMuted ??= before;
-                    SaveSession();
-                    AudioService.SetMute(true);
-                    Log(AudioService.IsMuted() ? "✓ Son coupé (vérifié)." : "⚠ Le son n'a pas pu être coupé : coupe-le toi-même.");
-                }
-                catch (Exception ex) { Log($"⚠ Le son n'a pas pu être coupé ({ex.Message}) : coupe-le toi-même."); }
-            }
-
-            // 3. Veille
-            if (sim) Log("✓ Simulation : la mise en veille n'a pas été bloquée.");
-            else if (PowerService.BlockSleep())
-            {
-                session.SleepBlocked = true;
-                SaveSession();
-                Log("✓ Mise en veille bloquée tant que Mode Partiel est ouvert. Ne referme pas l'écran du portable.");
-            }
-            else Log("⚠ Windows a refusé de bloquer la mise en veille : touche la souris de temps en temps.");
-
-            // 4. Outlook et ONLYOFFICE
-            OpenApp("Outlook", AppLauncher.OutlookProcesses, AppLauncher.FindOutlook(), sim);
-            OpenApp("ONLYOFFICE", AppLauncher.OnlyofficeProcesses, AppLauncher.FindOnlyoffice(), sim);
-
-            // 5. Ne pas déranger (pas de méthode fiable : on ouvre le réglage)
-            try
-            {
-                if (!AutotestMode) SettingsPages.Open(SettingsPages.Notifications);
-                Log("→ Dans Paramètres, active « Ne pas déranger », puis clique sur « C'est fait » dans la liste ci-dessous.");
-                Log("→ Ensuite, clique sur « Ouvrir le réglage » à la ligne Bluetooth et coupe le Bluetooth.");
-            }
-            catch (Exception ex) { Log("⚠ Le réglage n'a pas pu s'ouvrir : " + ex.Message); }
-
-            ResumeBanner.Visibility = Visibility.Collapsed;
-        }
-        catch (Exception ex)
-        {
-            Log("⚠ Erreur inattendue : " + ex.Message);
-            App.LogError("Préparation", ex);
-        }
-        finally
-        {
-            _busy = false;
-            PrepareButton.IsEnabled = true;
-        }
-        await Task.Delay(AutotestMode ? 0 : 2500); // laisse Outlook et ONLYOFFICE démarrer
-        await RunChecksAsync();
+        if (AutotestMode) return;
+        try { _sessionStore.Delete(); } catch (Exception ex) { App.LogError("Suppression de la session", ex); }
     }
 
-    static string Short(string label) => label.Length <= 70 ? label : label[..67] + "…";
+    // ---------------------------------------------------------------- Chrono
 
-    void Log(string line) => _prepLog.Add(line);
-
-    void OpenApp(string name, string[] processes, AppLauncher.Found? found, bool sim)
+    internal void ShowRunning()
     {
-        try
-        {
-            if (AppScanner.IsRunning(processes)) { Log($"✓ {name} est déjà ouvert."); return; }
-            if (found is null) { Log($"⚠ {name} est introuvable sur ce PC : ouvre-le toi-même depuis le menu Démarrer."); return; }
-            if (sim) { Log($"✓ Simulation : {found.Name} a été trouvé (il n'a pas été ouvert)."); return; }
-            AppLauncher.Start(found);
-            Log($"✓ {found.Name} est en train de s'ouvrir.");
-        }
-        catch (Exception ex) { Log($"⚠ {name} n'a pas pu s'ouvrir ({ex.Message}) : ouvre-le toi-même."); }
+        if (_session?.Start is not { } start || _session.End is not { } end) return;
+        ShowScreen(ScreenRun);
+        string what = _session.Mode == ExamMode.Eval ? "Éval" : "Partiel";
+        RunTitle.Text = string.IsNullOrWhiteSpace(_session.Subject) ? what : $"{what} · {_session.Subject}";
+        RunEndText.Text = $"fin à {ExamTiming.FormatClock(end.ToLocalTime())}";
+        AlertPill.Visibility = Visibility.Collapsed;
+        _alerts = new AlertTracker();
+        _alerts.Check(Countdown.Remaining(end, DateTimeOffset.Now)); // pas d'alerte pour un seuil déjà passé
+        _reminder = new SaveReminder();
+        _reminder.Skip(start, DateTimeOffset.Now);
+        ResetMonitorFlags();
+        UpdateSimulationBadge();
+        ClockTick();
+        _clock.Start();
+        _monitor.Start();
+        if (!_miniHiddenByUser) ShowMini();
     }
 
-    async void Recheck_Click(object sender, RoutedEventArgs e) => await RunChecksAsync();
-
-    internal async Task RunChecksAsync()
-    {
-        if (_checking) return;
-        _checking = true;
-        RecheckButton.IsEnabled = false;
-        RecheckButton.Content = "Vérification…";
-        try
-        {
-            var items = await SystemChecks.RunAllAsync(_lists, _dndConfirmed);
-            _checks.Clear();
-            foreach (var i in items) _checks.Add(i);
-        }
-        catch (Exception ex) { App.LogError("Vérifications", ex); }
-        finally
-        {
-            _checking = false;
-            RecheckButton.IsEnabled = true;
-            RecheckButton.Content = "Revérifier";
-        }
-    }
-
-    async void CheckAction_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: string key }) return;
-        try
-        {
-            switch (key)
-            {
-                case "open-dnd": SettingsPages.Open(SettingsPages.Notifications); return;
-                case "open-bluetooth": SettingsPages.Open(SettingsPages.Bluetooth); return;
-                case "dnd-done":
-                    _dndConfirmed = true;
-                    if (_session is not null) { _session.DndConfirmed = true; SaveSession(); }
-                    break;
-                case "mute":
-                    if (Simulating) { Dialogs.Info(this, "Simulation", "En simulation, le son n'est pas modifié."); return; }
-                    var s = EnsureSession();
-                    s.OriginalMuted ??= AudioService.IsMuted();
-                    SaveSession();
-                    AudioService.SetMute(true);
-                    break;
-                case "open-outlook":
-                    if (AppLauncher.FindOutlook() is { } o) AppLauncher.Start(o);
-                    await Task.Delay(2500);
-                    break;
-                case "open-onlyoffice":
-                    if (AppLauncher.FindOnlyoffice() is { } oo) AppLauncher.Start(oo);
-                    await Task.Delay(2500);
-                    break;
-            }
-        }
-        catch (Exception ex) { Dialogs.Info(this, "Action impossible", "Ça n'a pas marché : " + ex.Message); }
-        await RunChecksAsync();
-    }
-
-    async void Start_Click(object sender, RoutedEventArgs e)
-    {
-        if (BaseMinutes is not int b) return;
-        if (_checking) await Task.Delay(300);
-        var red = _checks.Where(c => c.Status == CheckStatus.Problem).Select(c => $"{c.Title} : {c.Detail}").ToList();
-        if (red.Count > 0 && !Dialogs.Confirm(this, "Il reste des voyants à régler",
-                "Tu peux démarrer quand même, mais vérifie d'abord :", red, "Démarrer quand même", "Revenir")) return;
-        StartExam(b);
-    }
-
-    internal void StartExam(int baseMinutes)
-    {
-        var s = EnsureSession();
-        var now = DateTimeOffset.Now;
-        s.TotalMinutes = ExamTiming.TotalMinutes(baseMinutes, s.TiersTemps);
-        s.Start = now;
-        s.End = ExamTiming.EndTime(now, s.TotalMinutes);
-        s.Phase = SessionPhase.Running;
-        if (!s.Simulation)
-        {
-            if (PowerService.BlockSleep()) s.SleepBlocked = true;
-            try { AutoStartService.Add(); s.AutoStartAdded = true; }
-            catch (Exception ex) { App.LogError("Relance automatique", ex); }
-        }
-        SaveSession();
-        _miniHiddenByUser = false;
-        ShowRunning();
-    }
-
-    async void UndoPrep_Click(object sender, RoutedEventArgs e)
-    {
-        if (!Dialogs.Confirm(this, "Remettre mon PC comme avant ?", "Le son et la veille reprennent leur état d'avant.", null, "Oui", "Annuler")) return;
-        _prepLog.Clear();
-        foreach (var line in RestorePc()) _prepLog.Add(line);
-        ResumeBanner.Visibility = Visibility.Collapsed;
-        await RunChecksAsync();
-    }
-
-    // ---------------------------------------------------------------- Écran Partiel en cours
+    internal string ChronoValue => ChronoText.Text;
 
     void ClockTick()
     {
-        if (_session?.End is not { } end || _session.Start is not { } start) return;
+        if (_session?.End is not { } end || _session.Start is not { } start || _session.Phase != SessionPhase.Running) return;
         var now = DateTimeOffset.Now;
         var remaining = Countdown.Remaining(end, now);
         var level = Countdown.Level(remaining);
-        ChronoText.Text = Countdown.Format(remaining);
-        RunProgress.Value = Countdown.Progress(start, end, now);
-        ChronoCard.Background = (Brush)FindResource(LevelBrush(level));
-        _mini?.Update(Countdown.Format(remaining), level);
+        string text = Countdown.Format(remaining);
+        ChronoText.Text = text;
+        RunRing.Value = 1 - Countdown.Progress(start, end, now);
+        RunRing.Stroke = Ui.Brush(Ui.LevelBrush(level));
+        _mini?.Update(text, level);
 
+        // Alertes 100 % visuelles : jamais de son.
         if (_alerts.Check(remaining) is int minutes)
-            ShowAlert($"Plus que {minutes} minutes", minutes == 5
-                ? "Enregistre ta copie maintenant (Ctrl + S) et prépare l'envoi."
-                : $"Fin à {ExamTiming.FormatClock(end.ToLocalTime())}. Pense à enregistrer régulièrement.");
+        {
+            string tip = minutes == 5 ? "Enregistre ta copie maintenant (Ctrl + S)." : "Pense à enregistrer régulièrement.";
+            ShowPill($"Plus que {minutes} minutes. {tip}");
+            _mini?.Hint($"Plus que {minutes} min");
+            if (!AutotestMode) ToastWindow.Show($"Plus que {minutes} minutes", tip);
+        }
+        else if (_settings.SaveReminder && _reminder.Check(start, end, now))
+        {
+            ShowPill("Pense à enregistrer ta copie (Ctrl + S).");
+            _mini?.Hint("Pense à enregistrer (Ctrl + S)");
+        }
 
-        if (remaining == TimeSpan.Zero) FinishExam(timeUp: true);
+        if (remaining == TimeSpan.Zero) _ = FinishExamAsync(timeUp: true);
     }
 
-    internal static string LevelBrush(TimeLevel level) => level switch
+    internal void ShowPill(string text)
     {
-        TimeLevel.Under30 => "SkySoftBrush",
-        TimeLevel.Under10 => "PeachSoftBrush",
-        TimeLevel.Under5 or TimeLevel.Over => "RoseSoftBrush",
-        _ => "LavenderSoftBrush",
-    };
+        AlertText.Text = $"{text}  ·  {DateTime.Now:HH:mm}";
+        AlertPill.Visibility = Visibility.Visible;
+    }
 
     void ResetMonitorFlags()
     {
@@ -485,16 +613,19 @@ public partial class MainWindow : Window
 
     async Task MonitorTick()
     {
-        if (_monitorBusy || _session?.Phase != SessionPhase.Running) return;
+        if (_monitorBusy || _session is not { Phase: SessionPhase.Running } s) return;
         _monitorBusy = true;
         try
         {
-            var (windows, processes) = await Task.Run(() => (AppScanner.VisibleWindows(), AppScanner.Processes()));
-            var forbidden = ClosePlanner.ForbiddenRunning(processes, windows, _lists, Environment.ProcessId, AppScanner.CurrentSessionId);
-            foreach (var app in forbidden.Where(a => !_alertedApps.Contains(a)))
-                ShowAlert($"{app} s'est rouvert", "Ferme-le si tu n'en as pas besoin pendant l'épreuve.");
-            _alertedApps.Clear();
-            _alertedApps.UnionWith(forbidden);
+            if (s.Mode == ExamMode.Partiel)
+            {
+                var (windows, processes) = await Task.Run(() => (AppScanner.VisibleWindows(), AppScanner.Processes()));
+                var forbidden = ClosePlanner.ForbiddenRunning(processes, windows, _settings.Lists, Environment.ProcessId, AppScanner.CurrentSessionId);
+                foreach (var app in forbidden.Where(a => !_alertedApps.Contains(a)))
+                    Alert($"{app} s'est rouvert", "Ferme-le si tu n'en as pas besoin pendant l'épreuve.");
+                _alertedApps.Clear();
+                _alertedApps.UnionWith(forbidden);
+            }
 
             bool wifi = NetworkService.WifiConnected();
             bool internet = true;
@@ -502,23 +633,23 @@ public partial class MainWindow : Window
             if ((!wifi || !internet) && !_netAlerted)
             {
                 _netAlerted = true;
-                ShowAlert(wifi ? "Plus d'accès à internet" : "Le Wi-Fi est coupé", "Vérifie ta connexion : tu en as besoin pour envoyer ta copie. Continue à composer en attendant.");
+                Alert(wifi ? "Plus d'accès à internet" : "Le Wi-Fi est coupé", "Tu en auras besoin pour envoyer ta copie. Continue à composer en attendant.");
             }
             else if (wifi && internet && _netAlerted)
             {
                 _netAlerted = false;
-                ShowAlert("Connexion revenue", "Le Wi-Fi et internet fonctionnent de nouveau.", level: "ok");
+                Alert("Connexion revenue", "Le Wi-Fi et internet marchent de nouveau.", ok: true);
             }
 
             var power = PowerService.Read();
             if (power.HasBattery)
             {
-                if (power.OnCharger == false && !_chargerAlerted) { _chargerAlerted = true; ShowAlert("Chargeur débranché", "Rebranche ton chargeur."); }
+                if (power.OnCharger == false && !_chargerAlerted) { _chargerAlerted = true; Alert("Chargeur débranché", "Rebranche ton chargeur."); }
                 if (power.OnCharger == true) _chargerAlerted = false;
                 if (power.OnCharger != true && power.Percent is int pct)
                 {
-                    if (pct <= 10 && !_battery10Alerted) { _battery10Alerted = _battery20Alerted = true; ShowAlert($"Batterie très faible ({pct} %)", "Branche ton chargeur tout de suite et enregistre ta copie."); }
-                    else if (pct <= 20 && !_battery20Alerted) { _battery20Alerted = true; ShowAlert($"Batterie faible ({pct} %)", "Branche ton chargeur."); }
+                    if (pct <= 10 && !_battery10Alerted) { _battery10Alerted = _battery20Alerted = true; Alert($"Batterie très faible ({pct} %)", "Branche ton chargeur et enregistre ta copie."); }
+                    else if (pct <= 20 && !_battery20Alerted) { _battery20Alerted = true; Alert($"Batterie faible ({pct} %)", "Branche ton chargeur."); }
                 }
             }
             _monitorTicks++;
@@ -527,12 +658,11 @@ public partial class MainWindow : Window
         finally { _monitorBusy = false; }
     }
 
-    internal void ShowAlert(string title, string text, bool toast = true, string level = "warn")
+    /// <summary>Petite alerte silencieuse (dans Studia et en bas à droite de l'écran).</summary>
+    void Alert(string title, string text, bool ok = false)
     {
-        AlertTitle.Text = $"{title} · {DateTime.Now:HH:mm}";
-        AlertText.Text = text;
-        AlertBanner.Visibility = Visibility.Visible;
-        if (toast && !AutotestMode) ToastWindow.Show(title, text, level == "ok");
+        ShowPill($"{title} : {text}");
+        if (!AutotestMode) ToastWindow.Show(title, text, ok);
     }
 
     void ShowMini()
@@ -541,16 +671,21 @@ public partial class MainWindow : Window
         {
             _mini = new MiniChronoWindow();
             _mini.OpenMainRequested += (_, _) => BringToFront();
-            _mini.Closed += (_, _) => _mini = null;
+            _mini.Closed += (_, _) => { _mini = null; MiniButtonText.Text = "Mini-chrono"; };
             _mini.HideRequested += (_, _) => { _miniHiddenByUser = true; _mini?.Close(); };
         }
+        MiniButtonText.Text = "Cacher le mini-chrono";
         if (!AutotestMode) _mini.Show();
     }
 
     void BringToFront()
     {
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Show();
+        // Windows ne laisse pas toujours une appli passer devant : on passe brièvement au premier plan.
+        Topmost = true;
         Activate();
+        Topmost = false;
     }
 
     void ToggleMini_Click(object sender, RoutedEventArgs e)
@@ -559,125 +694,126 @@ public partial class MainWindow : Window
         else { _miniHiddenByUser = false; ShowMini(); ClockTick(); }
     }
 
-    void Restart_Click(object sender, RoutedEventArgs e)
+    async void Stop_Click(object sender, RoutedEventArgs e)
     {
-        if (_session is null) return;
-        if (!Dialogs.Confirm(this, "Relancer le chrono ?", $"Le chrono repart de zéro maintenant, pour {ExamTiming.FormatDuration(_session.TotalMinutes)}.",
-                null, "Oui, relancer", "Annuler")) return;
-        var now = DateTimeOffset.Now;
-        _session.Start = now;
-        _session.End = ExamTiming.EndTime(now, _session.TotalMinutes);
-        SaveSession();
-        AlertBanner.Visibility = Visibility.Collapsed;
-        ShowRunning();
+        string what = _session?.Mode == ExamMode.Eval ? "l'éval" : "le partiel";
+        if (!Dialogs.Confirm(this, $"Fin {(_session?.Mode == ExamMode.Eval ? "de l'éval" : "du partiel")} ?",
+                $"Le chrono s'arrête et ton PC revient comme avant.", "Oui, c'est fini", $"Non, je continue {what}")) return;
+        await FinishExamAsync(timeUp: false);
     }
 
-    void Stop_Click(object sender, RoutedEventArgs e)
-    {
-        if (!Dialogs.Confirm(this, "Arrêter le partiel ?", "Le chrono s'arrête et tu passes à l'envoi de ta copie.", null, "Oui, arrêter", "Continuer le partiel")) return;
-        FinishExam(timeUp: false);
-    }
+    // ---------------------------------------------------------------- Fin
 
-    internal void FinishExam(bool timeUp)
+    internal async Task FinishExamAsync(bool timeUp)
     {
+        if (_session is null || _session.Phase == SessionPhase.Finished) return;
         _clock.Stop();
         _monitor.Stop();
-        if (_session is not null)
-        {
-            _session.Phase = SessionPhase.Finished;
-            if (_session.AutoStartAdded)
-            {
-                try { AutoStartService.Remove(); _session.AutoStartAdded = false; }
-                catch (Exception ex) { App.LogError("Relance automatique", ex); }
-            }
-            SaveSession();
-        }
-        _mini?.Update(timeUp ? "Fini !" : "Terminé", TimeLevel.Over);
-        if (timeUp && !AutotestMode) ToastWindow.Show("Temps écoulé", "Enregistre ta copie et envoie-la.", false);
-        ShowDone(timeUp);
-        if (timeUp) BringToFront();
-    }
-
-    // ---------------------------------------------------------------- Écran Terminé
-
-    void Restore_Click(object sender, RoutedEventArgs e)
-    {
-        _restoreLog.Clear();
-        foreach (var line in RestorePc()) _restoreLog.Add(line);
+        _session.Phase = SessionPhase.Finished;
+        SaveSession();
+        bool eval = _session.Mode == ExamMode.Eval;
         _mini?.Close();
-        RestoreButton.IsEnabled = false;
-        NewExamButton.Visibility = Visibility.Visible;
+        ToastWindow.CloseAll();
+
+        var problems = await RestorePcAsync();
+        _endProblems.Clear();
+        foreach (var p in problems) _endProblems.Add(p);
+
+        EndTitle.Text = eval ? "Fin de l'éval" : "Fin du partiel";
+        EndText.Text = problems.Count == 0 ? "Ton PC est revenu comme avant." : "Ton PC est presque revenu comme avant :";
+        ShowScreen(ScreenEnd);
+        BringToFront();
+        if (!AutotestMode)
+        {
+            _closeCountdown = 60;
+            CloseCountdownText.Text = $"Studia se ferme tout seul dans {_closeCountdown} s.";
+            _closeTimer.Start();
+        }
     }
 
-    /// <summary>Remet le son, la veille et la relance automatique comme avant. Chaque étape est indépendante.</summary>
-    internal List<string> RestorePc()
+    void CloseTick()
     {
-        var lines = new List<string>();
-        var s = _session;
-        if (s is null || s.Simulation || !s.HasChangesToRestore)
-        {
-            lines.Add("✓ Rien à remettre : Mode Partiel n'avait rien modifié.");
-        }
-        else
-        {
-            if (s.OriginalMuted is bool wasMuted)
-            {
-                try { AudioService.SetMute(wasMuted); lines.Add(wasMuted ? "✓ Son laissé coupé, comme avant." : "✓ Son remis."); s.OriginalMuted = null; }
-                catch (Exception ex) { lines.Add($"⚠ Le son n'a pas pu être remis ({ex.Message}) : remets-le toi-même."); }
-            }
-            if (s.SleepBlocked)
-            {
-                PowerService.AllowSleep();
-                s.SleepBlocked = false;
-                lines.Add("✓ Mise en veille de nouveau autorisée.");
-            }
-            if (s.AutoStartAdded)
-            {
-                try { AutoStartService.Remove(); s.AutoStartAdded = false; }
-                catch (Exception ex) { lines.Add("⚠ " + ex.Message); }
-            }
-        }
-        lines.Add("→ Ne pas déranger et Bluetooth : remets-les toi-même si tu veux (Paramètres).");
-
-        if (s is not null && !s.HasChangesToRestore)
-        {
-            try { _sessionStore.Delete(); } catch (Exception ex) { App.LogError("Suppression de la session", ex); }
-            _session = null;
-        }
-        else SaveSession();
-        UpdateSimulationBadge();
-        return lines;
+        _closeCountdown--;
+        CloseCountdownText.Text = $"Studia se ferme tout seul dans {_closeCountdown} s.";
+        if (_closeCountdown <= 0) { _closeTimer.Stop(); Close(); }
     }
 
-    async void NewExam_Click(object sender, RoutedEventArgs e)
+    void CloseNow_Click(object sender, RoutedEventArgs e) { _closeTimer.Stop(); Close(); }
+
+    void Stay_Click(object sender, RoutedEventArgs e)
     {
+        _closeTimer.Stop();
+        CloseCountdownText.Text = "";
         _session = null;
-        _dndConfirmed = false;
-        _prepLog.Clear();
-        _restoreLog.Clear();
-        AlertBanner.Visibility = Visibility.Collapsed;
-        ShowPrep();
-        UpdateDurationTexts();
-        await RunChecksAsync();
+        ShowHome();
+    }
+
+    /// <summary>
+    /// Remet son, veille, Ne pas déranger, Bluetooth et relance automatique comme avant, sans notification.
+    /// Chaque étape est indépendante. Renvoie seulement ce qui n'a pas pu être remis.
+    /// </summary>
+    internal async Task<List<Issue>> RestorePcAsync()
+    {
+        var problems = new List<Issue>();
+        var s = _session;
+        if (s is null) return problems;
+        if (s.OriginalMuted is bool wasMuted)
+        {
+            try { AudioService.SetMute(wasMuted); s.OriginalMuted = null; }
+            catch (Exception ex) { problems.Add(new Issue($"Le son n'a pas pu être remis ({ex.Message}) : remets-le toi-même.")); }
+        }
+        if (s.SleepBlocked) { PowerService.AllowSleep(); s.SleepBlocked = false; }
+        if (s.OriginalDndProfile is int profile)
+        {
+            try
+            {
+                if (await Task.Run(() => FocusService.Set(profile))) s.OriginalDndProfile = null;
+                else problems.Add(new Issue("Désactive « Ne pas déranger » toi-même.", "open-dnd", "Ouvrir le réglage"));
+            }
+            catch (Exception ex) { problems.Add(new Issue($"Ne pas déranger : {ex.Message}", "open-dnd", "Ouvrir le réglage")); }
+        }
+        if (s.OriginalBluetoothOn == true)
+        {
+            try
+            {
+                if (await BluetoothService.SetAsync(true)) s.OriginalBluetoothOn = null;
+                else problems.Add(new Issue("Rallume le Bluetooth toi-même si tu en as besoin.", "open-bluetooth", "Ouvrir le réglage"));
+            }
+            catch (Exception ex) { problems.Add(new Issue($"Bluetooth : {ex.Message}", "open-bluetooth", "Ouvrir le réglage")); }
+        }
+        if (s.AutoStartAdded)
+        {
+            try { AutoStartService.Remove(); s.AutoStartAdded = false; }
+            catch (Exception ex) { App.LogError("Relance automatique", ex); }
+        }
+        // Les points non remis ne bloquent pas : on n'insistera pas au prochain lancement.
+        s.OriginalDndProfile = null;
+        s.OriginalBluetoothOn = null;
+        TryDeleteSession();
+        UpdateSimulationBadge();
+        return problems;
     }
 
     // ---------------------------------------------------------------- Réglages
 
-    void OpenSettings_Click(object sender, RoutedEventArgs e) => ShowSettings();
+    void UpdateSimulationBadge() =>
+        SimBadge.Visibility = (_session?.Simulation ?? _settings.Simulation) ? Visibility.Visible : Visibility.Collapsed;
 
-    async void CloseSettings_Click(object sender, RoutedEventArgs e)
+    internal void SetSimulation(bool on)
     {
-        SettingsMessage.Text = "";
-        ShowPrep();
-        await RunChecksAsync();
+        _settings.Simulation = on;
+        SaveSettings();
+        UpdateSimulationBadge();
     }
+
+    void Simulation_Click(object s, RoutedEventArgs e) => SetSimulation(SimulationBox.IsChecked == true);
+    void Reminder_Click(object s, RoutedEventArgs e) { _settings.SaveReminder = ReminderBox.IsChecked == true; SaveSettings(); }
 
     void RefreshSettingsLists()
     {
-        ToCloseList.ItemsSource = _lists.ToClose.OrderBy(n => AppCatalog.FriendlyName(n))
-            .Select(n => new AppChip(n, ChipLabel(n), false)).ToList();
-        KeepList.ItemsSource = _lists.Keep.OrderBy(n => AppCatalog.FriendlyName(n))
-            .Select(n => new AppChip(n, ChipLabel(n), true)).ToList();
+        var lists = _settings.Lists;
+        ToCloseList.ItemsSource = lists.ToClose.OrderBy(n => AppCatalog.FriendlyName(n)).Select(n => new AppChip(n, ChipLabel(n), false)).ToList();
+        KeepList.ItemsSource = lists.Keep.OrderBy(n => AppCatalog.FriendlyName(n)).Select(n => new AppChip(n, ChipLabel(n), true)).ToList();
     }
 
     static string ChipLabel(string name)
@@ -702,7 +838,8 @@ public partial class MainWindow : Window
         var error = AppCatalog.ValidateNewEntry(raw);
         if (error is not null) { SettingsMessage.Text = error; return; }
         var name = AppCatalog.Normalize(raw);
-        var (target, other) = keep ? (_lists.Keep, _lists.ToClose) : (_lists.ToClose, _lists.Keep);
+        var lists = _settings.Lists;
+        var (target, other) = keep ? (lists.Keep, lists.ToClose) : (lists.ToClose, lists.Keep);
         other.RemoveAll(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
         if (!AppCatalog.Contains(target, name)) target.Add(name);
         SaveLists();
@@ -711,9 +848,8 @@ public partial class MainWindow : Window
 
     void SaveLists()
     {
-        _lists.Sanitize();
-        try { _settingsStore.Save(_lists); }
-        catch (Exception ex) { SettingsMessage.Text = "La liste n'a pas pu être enregistrée : " + ex.Message; }
+        _settings.Lists.Sanitize();
+        SaveSettings();
         RefreshSettingsLists();
     }
 
@@ -725,14 +861,14 @@ public partial class MainWindow : Window
     void RemoveChip_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: AppChip chip }) return;
-        (chip.IsKeep ? _lists.Keep : _lists.ToClose).RemoveAll(n => string.Equals(n, chip.Name, StringComparison.OrdinalIgnoreCase));
+        (chip.IsKeep ? _settings.Lists.Keep : _settings.Lists.ToClose).RemoveAll(n => string.Equals(n, chip.Name, StringComparison.OrdinalIgnoreCase));
         SaveLists();
     }
 
     void ResetLists_Click(object sender, RoutedEventArgs e)
     {
-        if (!Dialogs.Confirm(this, "Revenir à la liste par défaut ?", "Tes ajouts et retraits seront oubliés.", null, "Oui", "Annuler")) return;
-        _lists = AppLists.CreateDefault();
+        if (!Dialogs.Confirm(this, "Revenir à la liste par défaut ?", "Tes ajouts et retraits seront oubliés.", "Oui", "Annuler")) return;
+        _settings.Lists = AppLists.CreateDefault();
         SaveLists();
     }
 
@@ -741,36 +877,47 @@ public partial class MainWindow : Window
     protected override void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
-        if (AutotestMode || SessionEnding) return;
+        if (AutotestMode || SessionEnding || _closingAfterRestore) return;
+        if (_busy) { e.Cancel = true; return; } // préparation en cours : quelques secondes
         if (_session?.Phase == SessionPhase.Running)
         {
-            if (!Dialogs.Confirm(this, "Quitter Mode Partiel ?",
-                    "Le partiel est en cours. Le chrono continue et reprendra quand tu rouvriras Mode Partiel, mais tu n'auras plus d'alertes et la mise en veille ne sera plus bloquée.",
-                    null, "Quitter quand même", "Rester")) e.Cancel = true;
+            if (!Dialogs.Confirm(this, "Quitter Studia ?",
+                    "Le chrono continue et reprendra quand tu rouvriras Studia, mais ton PC reste en mode partiel jusque-là.",
+                    "Quitter quand même", "Rester")) e.Cancel = true;
         }
-        else if (_session is { HasChangesToRestore: true, Simulation: false })
+        else if (_session is { HasChangesToRestore: true })
         {
-            int choice = Dialogs.Ask(this, "Remettre ton PC comme avant ?", "Le son et la veille ont été modifiés par Mode Partiel.", null,
-                                     "Remettre comme avant et quitter", "Quitter sans rien changer", "Annuler");
-            if (choice == 0) RestorePc();
-            else if (choice != 1) e.Cancel = true;
+            // Remettre le PC comme avant, puis fermer.
+            e.Cancel = true;
+            _ = RestoreThenCloseAsync();
         }
+    }
+
+    async Task RestoreThenCloseAsync()
+    {
+        await RestorePcAsync();
+        _closingAfterRestore = true;
+        Close();
     }
 
     protected override void OnClosed(EventArgs e)
     {
         _clock.Stop();
         _monitor.Stop();
+        _closeTimer.Stop();
         _mini?.Close();
         ToastWindow.CloseAll();
+        try { UnregisterHotKey(new WindowInteropHelper(this).Handle, HotkeyId); } catch { }
         base.OnClosed(e);
     }
 }
 
 internal static class AppPaths
 {
-    public static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ModePartiel");
-    public static readonly string SettingsFile = Path.Combine(Folder, "reglages.json");
-    public static readonly string SessionFile = Path.Combine(Folder, "session.json");
-    public static readonly string LogFile = Path.Combine(Folder, "erreurs.log");
+    static readonly string Local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    public static readonly string Folder = System.IO.Path.Combine(Local, "Studia");
+    public static readonly string SettingsFile = System.IO.Path.Combine(Folder, "reglages.json");
+    public static readonly string SessionFile = System.IO.Path.Combine(Folder, "session.json");
+    public static readonly string LogFile = System.IO.Path.Combine(Folder, "erreurs.log");
+    public static readonly string OldSettingsFile = System.IO.Path.Combine(Local, "ModePartiel", "reglages.json");
 }

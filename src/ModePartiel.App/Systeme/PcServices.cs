@@ -14,7 +14,7 @@ internal static class PowerService
     const uint ES_CONTINUOUS = 0x80000000, ES_SYSTEM_REQUIRED = 0x1, ES_DISPLAY_REQUIRED = 0x2;
 
     /// <summary>
-    /// Empêche la mise en veille de l'écran et du PC tant que Mode Partiel est ouvert.
+    /// Empêche la mise en veille de l'écran et du PC tant que Studia est ouvert.
     /// Windows l'annule tout seul si l'appli se ferme ou plante. À appeler depuis le fil de l'interface.
     /// </summary>
     public static bool BlockSleep() => SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) != 0;
@@ -61,6 +61,52 @@ internal static class BluetoothService
         var radios = await Radio.GetRadiosAsync();
         var bt = radios.Where(r => r.Kind == RadioKind.Bluetooth).ToList();
         return (bt.Any(r => r.State == RadioState.On), bt.Count > 0);
+    }
+
+    /// <summary>Demande à Windows le droit de piloter le Bluetooth (une fenêtre Windows peut s'afficher).</summary>
+    public static async Task<bool> RequestAccessAsync() => await Radio.RequestAccessAsync() == RadioAccessStatus.Allowed;
+
+    /// <summary>Allume ou coupe le Bluetooth, puis relit son état. Renvoie true si l'état voulu est vérifié.</summary>
+    public static async Task<bool> SetAsync(bool on)
+    {
+        if (!await RequestAccessAsync()) return false;
+        var radios = (await Radio.GetRadiosAsync()).Where(r => r.Kind == RadioKind.Bluetooth).ToList();
+        foreach (var r in radios) await r.SetStateAsync(on ? RadioState.On : RadioState.Off);
+        await Task.Delay(800);
+        var (isOn, _) = await ReadAsync();
+        return isOn == on;
+    }
+}
+
+/// <summary>
+/// « Ne pas déranger » de Windows. Windows n'a pas de méthode officielle pour les applis :
+/// Studia utilise l'état interne de Windows (le même que le bouton du centre de notifications),
+/// puis le relit pour vérifier. Si Windows refuse, Studia le dit et ouvre le réglage.
+/// </summary>
+internal static class FocusService
+{
+    // WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED : 0 = désactivé, 1 = prioritaire, 2 = alarmes uniquement.
+    const ulong StateName = 0x0D83063EA3BF1C75;
+    public const int Off = 0, On = 1;
+
+    public static int? Read()
+    {
+        ulong name = StateName;
+        var buffer = new byte[4];
+        uint size = 4;
+        int status = NtQueryWnfStateData(ref name, IntPtr.Zero, IntPtr.Zero, out _, buffer, ref size);
+        return status == 0 && size >= 4 ? BitConverter.ToInt32(buffer, 0) : null;
+    }
+
+    /// <summary>Renvoie true si Windows confirme le nouvel état.</summary>
+    public static bool Set(int profile)
+    {
+        ulong name = StateName;
+        var buffer = BitConverter.GetBytes(profile);
+        int status = NtUpdateWnfStateData(ref name, buffer, buffer.Length, IntPtr.Zero, IntPtr.Zero, 0, 0);
+        if (status != 0) return false;
+        Thread.Sleep(300);
+        return Read() == profile;
     }
 }
 
@@ -134,11 +180,11 @@ internal static class AppLauncher
     }
 }
 
-/// <summary>Relance Mode Partiel à l'ouverture de session pendant l'épreuve (retiré à la fin).</summary>
+/// <summary>Relance Studia à l'ouverture de session pendant l'épreuve (retiré à la fin).</summary>
 internal static class AutoStartService
 {
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    const string ValueName = "ModePartiel";
+    const string ValueName = "Studia";
 
     public static void Add()
     {
@@ -150,6 +196,7 @@ internal static class AutoStartService
     {
         using var k = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
         k?.DeleteValue(ValueName, throwOnMissingValue: false);
+        k?.DeleteValue("ModePartiel", throwOnMissingValue: false); // ancienne version
     }
 }
 

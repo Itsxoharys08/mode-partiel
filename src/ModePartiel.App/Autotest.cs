@@ -9,8 +9,7 @@ namespace ModePartiel.App;
 
 /// <summary>
 /// Test automatique lancé par GitHub Actions avec « --autotest dossier ».
-/// Tout se passe en SIMULATION : rien n'est fermé ni modifié. Il parcourt les trois écrans,
-/// lance les vraies vérifications (lecture seule) et enregistre des captures à 100 %, 125 % et 150 %.
+/// Tout se passe en SIMULATION : rien n'est fermé ni modifié. Il parcourt les écrans et enregistre des captures à 100 %, 125 % et 150 %.
 /// </summary>
 internal static class Autotest
 {
@@ -45,37 +44,39 @@ internal static class Autotest
             var w = new MainWindow { AutotestMode = true };
             _app!.MainWindow = w;
             w.Show();
-            await WaitFor(() => w.Checks.Count > 0, 30);
-            Line("Vérifications au démarrage :");
-            foreach (var c in w.Checks) Line($"  [{c.StatusText}] {c.Title} : {c.Detail}");
+            await Task.Delay(800);
+            SnapAll(w, "0-bienvenue");
 
-            w.SubjectBox.Text = "Droit des contrats";
+            await w.GrantAsync();
+            await Task.Delay(1500); // voyants internet / batterie
+            w.SelectMode(ExamMode.Partiel);
             w.TiersBox.IsChecked = true;
-            w.SimulationBox.IsChecked = true;
             w.UpdateDurationTexts();
-            w.UpdateSimulationBadge();
-            Expect(w.TotalText.Text.Contains("2 h 40"), "Temps total attendu 2 h 40, obtenu : " + w.TotalText.Text);
+            Expect(w.TotalTextValue.Contains("2 h 40"), "Temps total attendu 2 h 40, obtenu : " + w.TotalTextValue);
+            Line("Accueil Partiel : " + w.TotalTextValue);
+            SnapAll(w, "1-accueil");
 
-            await w.PrepareAsync(askConfirmation: false);
-            await WaitFor(() => w.PrepLog.Count > 0, 10);
-            Line("Préparation (simulation) :");
-            foreach (var l in w.PrepLog) Line("  " + l);
-            Expect(!w.PrepLog.Any(l => l.Contains("Erreur inattendue")), "Erreur pendant la préparation.");
-            await Task.Delay(1000);
-            SnapAll(w, "1-preparation");
-            SnapContent(w, w.ScreenPrep, "1-preparation-complete");
+            w.SelectMode(ExamMode.Eval);
+            Line("Accueil Éval : " + w.TotalTextValue);
+            Expect(w.StartButton.Content as string == "Lancer l'éval", "Bouton Éval incorrect.");
+            SnapAll(w, "1-accueil-eval");
+            w.SelectMode(ExamMode.Partiel);
 
             w.ShowSettings();
-            await Task.Delay(1500);
+            await Task.Delay(1200);
             SnapAll(w, "4-reglages");
 
-            w.ShowPrep();
-            w.StartExam(120);
+            w.SetSimulation(true);
+            w.ShowHome();
+            w.SubjectBox.Text = "Droit des contrats";
+            await w.LaunchAsync();
+            Line("Lancement (simulation) :");
+            foreach (var i in w.Issues) Line("  - " + i.Text);
             await Task.Delay(1200);
-            Expect(w.ChronoText.Text.StartsWith("2:39") || w.ChronoText.Text.StartsWith("2:40"), "Chrono attendu vers 2:40, obtenu : " + w.ChronoText.Text);
-            Line("Chrono au démarrage : " + w.ChronoText.Text);
+            Expect(w.ChronoValue.StartsWith("2:39") || w.ChronoValue.StartsWith("2:40"), "Chrono attendu vers 2:40, obtenu : " + w.ChronoValue);
+            Line("Chrono au démarrage : " + w.ChronoValue);
             SnapAll(w, "2-partiel");
-            w.ShowAlert("Plus que 10 minutes", "Fin à 16 h 40. Pense à enregistrer régulièrement.");
+            w.ShowPill("Plus que 10 minutes. Pense à enregistrer régulièrement.");
             SnapAll(w, "2-partiel-alerte");
 
             var mini = new MiniChronoWindow();
@@ -84,14 +85,14 @@ internal static class Autotest
             await Task.Delay(300);
             Snap((FrameworkElement)mini.Content, Path.Combine(_dir, "5-mini-chrono.png"), 1.25, null);
             mini.Update("0:04:12", TimeLevel.Under5);
+            mini.Hint("Pense à enregistrer (Ctrl + S)");
             await Task.Delay(300);
             Snap((FrameworkElement)mini.Content, Path.Combine(_dir, "5-mini-chrono-5min.png"), 1.25, null);
             mini.Close();
 
-            w.FinishExam(timeUp: true);
+            await w.FinishExamAsync(timeUp: true);
             await Task.Delay(500);
-            SnapAll(w, "3-termine");
-            foreach (var l in w.RestorePc()) Line("Restauration : " + l);
+            SnapAll(w, "3-fin");
 
             File.WriteAllText(Path.Combine(_dir, "rapport.txt"), Report.ToString());
             w.Close();
@@ -131,16 +132,6 @@ internal static class Autotest
             w.UpdateLayout();
             Snap((FrameworkElement)w.Content, Path.Combine(_dir, $"{name}-{size}.png"), scale, w.Background);
         }
-    }
-
-    /// <summary>Tout le contenu d'un écran, sans être limité par la hauteur de la fenêtre.</summary>
-    static void SnapContent(MainWindow w, System.Windows.Controls.ScrollViewer screen, string name)
-    {
-        w.Width = 900;
-        w.Height = 760;
-        w.UpdateLayout();
-        if (screen.Content is FrameworkElement content)
-            Snap(content, Path.Combine(_dir, name + ".png"), 1.0, w.Background);
     }
 
     static void Snap(FrameworkElement element, string file, double scale, Brush? background)

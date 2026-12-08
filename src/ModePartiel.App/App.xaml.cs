@@ -22,10 +22,10 @@ public partial class App : Application
             return;
         }
 
-        _singleInstance = new Mutex(true, @"Local\ModePartiel-unique", out bool first);
+        _singleInstance = new Mutex(true, @"Local\Studia-unique", out bool first);
         if (!first)
         {
-            MessageBox.Show("Mode Partiel est déjà ouvert. Regarde dans la barre des tâches.", "Mode Partiel",
+            MessageBox.Show("Studia est déjà ouvert. Regarde dans la barre des tâches.", "Studia",
                             MessageBoxButton.OK, MessageBoxImage.Information);
             Shutdown();
             return;
@@ -56,8 +56,8 @@ public partial class App : Application
         if (Autotest.Active) { Autotest.Fail(e.Exception); return; }
         try
         {
-            MessageBox.Show("Un problème est survenu, mais Mode Partiel continue de fonctionner.\n\nDétail : " + e.Exception.Message,
-                            "Mode Partiel", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show("Un problème est survenu, mais Studia continue de fonctionner.\n\nDétail : " + e.Exception.Message,
+                            "Studia", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         catch { /* rien de plus à faire */ }
     }
