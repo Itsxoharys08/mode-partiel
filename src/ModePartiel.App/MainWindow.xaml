@@ -218,7 +218,7 @@
           <Border x:Name="ChronoCard" Style="{StaticResource Card}" Background="{StaticResource LavenderSoftBrush}">
             <StackPanel>
               <TextBlock x:Name="RunSubject" Style="{StaticResource H2}" HorizontalAlignment="Center" TextAlignment="Center" />
-              <Viewbox MaxHeight="170" Margin="0,4,0,0" StretchDirection="Both">
+              <Viewbox x:Name="ChronoBox" MaxHeight="170" Margin="0,4,0,0" StretchDirection="Both">
                 <TextBlock x:Name="ChronoText" Text="0:00:00" FontSize="120" FontWeight="SemiBold"
                            FontFamily="Segoe UI Variable Display, Segoe UI" />
               </Viewbox>

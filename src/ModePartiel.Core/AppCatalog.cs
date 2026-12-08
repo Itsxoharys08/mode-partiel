@@ -95,7 +95,7 @@ public static class AppCatalog
         ["chrome"] = "Google Chrome", ["msedge"] = "Microsoft Edge", ["firefox"] = "Firefox",
         ["brave"] = "Brave", ["opera"] = "Opera", ["vivaldi"] = "Vivaldi", ["zen"] = "Zen", ["arc"] = "Arc",
         ["ms-teams"] = "Microsoft Teams", ["Teams"] = "Microsoft Teams", ["WhatsApp.Root"] = "WhatsApp",
-        ["slack"] = "Slack", ["M365Copilot"] = "Microsoft 365 Copilot",
+        ["slack"] = "Slack", ["Zoom"] = "Zoom", ["Spotify"] = "Spotify", ["M365Copilot"] = "Microsoft 365 Copilot",
         ["PhoneExperienceHost"] = "Lien avec Windows", ["CrossDeviceService"] = "Lien avec Windows",
         ["steam"] = "Steam", ["steamwebhelper"] = "Steam", ["EpicGamesLauncher"] = "Epic Games",
         ["RiotClientServices"] = "Riot Games", ["EADesktop"] = "EA app", ["GalaxyClient"] = "GOG Galaxy",

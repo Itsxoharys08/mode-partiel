@@ -53,6 +53,8 @@ public partial class MainWindow : Window
         _monitor.Tick += async (_, _) => await MonitorTick();
         _previewTimer.Tick += (_, _) => UpdateDurationTexts();
         Loaded += OnLoaded;
+        // Le gros chrono rétrécit sur les petits écrans (150 %) pour rester visible sans défiler.
+        SizeChanged += (_, _) => ChronoBox.MaxHeight = Math.Clamp(ActualHeight * 0.24, 70, 170);
         try
         {
             var icon = BitmapFrame.Create(new Uri("pack://application:,,,/Assets/icon-256.png"));
@@ -681,7 +683,7 @@ public partial class MainWindow : Window
     static string ChipLabel(string name)
     {
         var f = AppCatalog.FriendlyName(name);
-        return string.Equals(f, name, StringComparison.OrdinalIgnoreCase) ? name : $"{f} ({name})";
+        return string.Equals(f, name, StringComparison.OrdinalIgnoreCase) ? f : $"{f} ({name})";
     }
 
     async Task RefreshRunningAppsAsync()
