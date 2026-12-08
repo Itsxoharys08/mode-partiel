@@ -83,11 +83,11 @@ internal static class Autotest
             mini.Show();
             mini.Update("2:39:58", TimeLevel.Calm);
             await Task.Delay(300);
-            Snap((FrameworkElement)mini.Content, Path.Combine(_dir, "5-mini-chrono.png"), 1.25, null);
+            Snap((FrameworkElement)((System.Windows.Controls.Border)mini.Content).Child, Path.Combine(_dir, "5-mini-chrono.png"), 1.25, null);
             mini.Update("0:04:12", TimeLevel.Under5);
             mini.Hint("Pense à enregistrer (Ctrl + S)");
             await Task.Delay(300);
-            Snap((FrameworkElement)mini.Content, Path.Combine(_dir, "5-mini-chrono-5min.png"), 1.25, null);
+            Snap((FrameworkElement)((System.Windows.Controls.Border)mini.Content).Child, Path.Combine(_dir, "5-mini-chrono-5min.png"), 1.25, null);
             mini.Close();
 
             await w.FinishExamAsync(timeUp: true);

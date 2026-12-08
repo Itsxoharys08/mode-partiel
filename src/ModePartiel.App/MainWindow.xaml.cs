@@ -426,8 +426,14 @@ public partial class MainWindow : Window
                 LaunchStepText.Text = "Fermeture des applis…";
                 if (sim)
                 {
-                    var preview = await Task.Run(() => ClosePlanner.Preview(AppScanner.VisibleWindows(), AppScanner.Processes(), _settings.Lists,
-                                                                           Environment.ProcessId, AppScanner.CurrentSessionId));
+                    var preview = await Task.Run(() =>
+                    {
+                        var windows = AppScanner.VisibleWindows();
+                        return ClosePlanner.PlanWindows(windows, _settings.Lists, Environment.ProcessId)
+                            .Concat(ClosePlanner.PlanBackground(AppScanner.Processes(), AppScanner.VisibleWindows(includeOwned: true),
+                                                                _settings.Lists, Environment.ProcessId, AppScanner.CurrentSessionId))
+                            .Select(t => t.FriendlyName).Distinct().ToList();
+                    });
                     _issues.Add(new Issue(preview.Count == 0 ? "Simulation : aucune appli à fermer."
                         : $"Simulation : Studia aurait fermé {string.Join(", ", preview.Take(8))}{(preview.Count > 8 ? "…" : "")}.", Info: true));
                     return;
